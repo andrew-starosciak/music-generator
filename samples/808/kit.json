@@ -1,0 +1,105 @@
+{
+  "format": "extended",
+  "choke_groups": {
+    "hihats": [42, 44, 46]
+  },
+  "samples": {
+    "35": {
+      "file": "kick_808.wav",
+      "root_note": null,
+      "gain_db": 0.0
+    },
+    "36": {
+      "file": "kick_808.wav",
+      "root_note": null,
+      "gain_db": 0.0
+    },
+    "37": {
+      "file": "rimshot.wav",
+      "root_note": null,
+      "gain_db": 0.0
+    },
+    "38": {
+      "file": "snare.wav",
+      "root_note": null,
+      "gain_db": 0.0
+    },
+    "39": {
+      "file": "clap.wav",
+      "root_note": null,
+      "gain_db": 0.0
+    },
+    "40": {
+      "file": "snare.wav",
+      "root_note": null,
+      "gain_db": 0.0
+    },
+    "41": {
+      "file": "tom_low.wav",
+      "root_note": null,
+      "gain_db": 0.0
+    },
+    "42": {
+      "file": "hihat_closed.wav",
+      "root_note": null,
+      "gain_db": -2.0,
+      "choke_group": "hihats"
+    },
+    "43": {
+      "file": "tom_low.wav",
+      "root_note": null,
+      "gain_db": 0.0
+    },
+    "44": {
+      "file": "hihat_closed.wav",
+      "root_note": null,
+      "gain_db": -2.0,
+      "choke_group": "hihats"
+    },
+    "45": {
+      "file": "tom_mid.wav",
+      "root_note": null,
+      "gain_db": 0.0
+    },
+    "46": {
+      "file": "hihat_open.wav",
+      "root_note": null,
+      "gain_db": -3.0,
+      "decay_ms": 800,
+      "choke_group": "hihats"
+    },
+    "47": {
+      "file": "tom_mid.wav",
+      "root_note": null,
+      "gain_db": 0.0
+    },
+    "48": {
+      "file": "tom_high.wav",
+      "root_note": null,
+      "gain_db": 0.0
+    },
+    "49": {
+      "file": "hihat_open.wav",
+      "root_note": null,
+      "gain_db": -3.0,
+      "decay_ms": 800,
+      "choke_group": "hihats"
+    },
+    "50": {
+      "file": "tom_high.wav",
+      "root_note": null,
+      "gain_db": 0.0
+    },
+    "51": {
+      "file": "hihat_closed.wav",
+      "root_note": null,
+      "gain_db": -2.0,
+      "choke_group": "hihats"
+    },
+    "56": {
+      "file": "cowbell.wav",
+      "root_note": null,
+      "gain_db": 0.0
+    }
+  }
+}

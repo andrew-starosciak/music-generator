@@ -1,0 +1,39 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "music-engine"
+version = "0.1.0"
+description = "A programmatic music engine for composition, synthesis, effects, and mixing."
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = [
+    "numpy",
+    "scipy",
+    "pretty-midi",
+    "music21",
+    "librosa",
+    "soundfile",
+    "pedalboard",
+]
+
+[project.optional-dependencies]
+# audiocraft and magenta may require special installation steps
+# (e.g. specific PyTorch versions, system-level deps). See their docs.
+ai = [
+    "audiocraft",  # Meta's music generation models -- needs PyTorch; install separately if needed
+    "magenta",     # Google Magenta -- may require TensorFlow 2.x; install separately if needed
+]
+# dawdreamer has platform-specific build requirements (CMake, platform SDKs).
+# Refer to https://github.com/DBraun/DawDreamer for build instructions.
+synth = [
+    "dawdreamer",
+]
+dev = [
+    "pytest",
+    "ipython",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/engine"]

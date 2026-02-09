@@ -1,0 +1,12 @@
+[package]
+name = "dsp-plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+dsp-engine = { path = "../engine" }
+nih_plug = { workspace = true }
