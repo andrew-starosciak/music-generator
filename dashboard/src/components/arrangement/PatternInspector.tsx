@@ -1,0 +1,205 @@
+import { useRecipeStore } from "../../stores/recipeStore";
+import Select from "../controls/Select";
+import Knob from "../controls/Knob";
+import Slider from "../controls/Slider";
+import Toggle from "../controls/Toggle";
+import type { CSSProperties } from "react";
+
+const GENERATORS_BY_TYPE: Record<string, string[]> = {
+  drums: [
+    "trap_kick", "trap_snare", "trap_percs", "hihat_trap", "hihat_dark_trap",
+    "four_on_floor", "hihat_8th", "hihat_16th", "hihat_building", "silence",
+  ],
+  bass: [
+    "trap_808_pattern", "sub_bass_sustained", "sub_bass_progression", "sub_bass_drop", "silence",
+  ],
+  melody: [
+    "dark_trap_melody", "saint_jhn_melody", "dark_arp", "minimal_melody", "silence",
+  ],
+  pad: ["dark_chords", "pad_progression", "silence"],
+};
+
+interface ParamDef {
+  key: string;
+  label: string;
+  type: "choice" | "bool" | "int" | "float";
+  choices?: string[];
+  min?: number;
+  max?: number;
+  step?: number;
+  default: unknown;
+}
+
+const GENERATOR_PARAMS: Record<string, ParamDef[]> = {
+  trap_kick: [
+    { key: "style", label: "Style", type: "choice", choices: ["dark", "bounce", "minimal"], default: "dark" },
+  ],
+  trap_snare: [
+    { key: "add_rolls", label: "Rolls", type: "bool", default: true },
+  ],
+  trap_808_pattern: [
+    { key: "root", label: "Root", type: "int", min: 24, max: 60, step: 1, default: 36 },
+    { key: "style", label: "Style", type: "choice", choices: ["sustained", "melodic", "staccato"], default: "sustained" },
+  ],
+  hihat_trap: [
+    { key: "swing", label: "Swing", type: "float", min: 0, max: 0.5, step: 0.01, default: 0.15 },
+  ],
+  hihat_dark_trap: [
+    { key: "swing", label: "Swing", type: "float", min: 0, max: 0.5, step: 0.01, default: 0.15 },
+  ],
+  dark_trap_melody: [
+    { key: "root", label: "Root", type: "int", min: 36, max: 72, step: 1, default: 48 },
+    { key: "seed", label: "Seed", type: "int", min: 0, max: 9999, step: 1, default: 42 },
+  ],
+  saint_jhn_melody: [
+    { key: "root", label: "Root", type: "int", min: 36, max: 72, step: 1, default: 48 },
+    { key: "seed", label: "Seed", type: "int", min: 0, max: 9999, step: 1, default: 42 },
+  ],
+  dark_chords: [
+    { key: "root", label: "Root", type: "int", min: 36, max: 72, step: 1, default: 48 },
+  ],
+  dark_arp: [
+    { key: "root", label: "Root", type: "int", min: 48, max: 84, step: 1, default: 60 },
+    { key: "seed", label: "Seed", type: "int", min: 0, max: 9999, step: 1, default: 42 },
+  ],
+  // Progressive / deep generators
+  hihat_16th: [
+    { key: "seed", label: "Seed", type: "int", min: 0, max: 9999, step: 1, default: 42 },
+  ],
+  hihat_building: [
+    { key: "seed", label: "Seed", type: "int", min: 0, max: 9999, step: 1, default: 42 },
+  ],
+  sub_bass_sustained: [
+    { key: "root", label: "Root", type: "int", min: 24, max: 48, step: 1, default: 29 },
+  ],
+  sub_bass_progression: [
+    { key: "root", label: "Root", type: "int", min: 24, max: 48, step: 1, default: 29 },
+    { key: "intervals", label: "Intervals", type: "choice", choices: ["0,3,5,0", "0,5,7,0", "0,-2,-4,-5", "0,3,5,7"], default: "0,3,5,0" },
+  ],
+  sub_bass_drop: [
+    { key: "root", label: "Root", type: "int", min: 24, max: 48, step: 1, default: 29 },
+  ],
+  pad_progression: [
+    { key: "root", label: "Root", type: "int", min: 36, max: 72, step: 1, default: 53 },
+  ],
+  minimal_melody: [
+    { key: "root", label: "Root", type: "int", min: 48, max: 84, step: 1, default: 65 },
+    { key: "seed", label: "Seed", type: "int", min: 0, max: 9999, step: 1, default: 42 },
+  ],
+};
+
+const containerStyle: CSSProperties = {
+  padding: "12px",
+  background: "var(--bg-secondary)",
+  borderTop: "1px solid var(--border)",
+};
+
+const titleStyle: CSSProperties = {
+  fontSize: "0.75rem",
+  fontWeight: 600,
+  color: "var(--text-primary)",
+  marginBottom: 8,
+};
+
+const paramsRow: CSSProperties = {
+  display: "flex",
+  gap: 12,
+  flexWrap: "wrap",
+  alignItems: "flex-end",
+};
+
+export default function PatternInspector() {
+  const selectedSectionId = useRecipeStore((s) => s.selectedSectionId);
+  const selectedTrackId = useRecipeStore((s) => s.selectedTrackId);
+  const recipe = useRecipeStore((s) => s.recipe);
+  const setPattern = useRecipeStore((s) => s.setPattern);
+  const clearPattern = useRecipeStore((s) => s.clearPattern);
+
+  if (!selectedSectionId || !selectedTrackId) return null;
+
+  const track = recipe.tracks.find((t) => t.id === selectedTrackId);
+  const section = recipe.sections.find((s) => s.id === selectedSectionId);
+  if (!track || !section) return null;
+
+  const pattern = section.patterns[selectedTrackId];
+  const generators = GENERATORS_BY_TYPE[track.type] || ["silence"];
+  const currentGen = pattern?.generator || "";
+  const paramDefs = currentGen ? (GENERATOR_PARAMS[currentGen] || []) : [];
+
+  const handleGeneratorChange = (gen: string) => {
+    if (gen === "silence" || gen === "") {
+      clearPattern(selectedSectionId, selectedTrackId);
+      return;
+    }
+    const defaults: Record<string, unknown> = {};
+    for (const p of GENERATOR_PARAMS[gen] || []) {
+      defaults[p.key] = p.default;
+    }
+    setPattern(selectedSectionId, selectedTrackId, {
+      generator: gen,
+      params: defaults,
+    });
+  };
+
+  const handleParamChange = (key: string, value: unknown) => {
+    if (!pattern) return;
+    setPattern(selectedSectionId, selectedTrackId, {
+      generator: pattern.generator,
+      params: { ...pattern.params, [key]: value },
+    });
+  };
+
+  return (
+    <div style={containerStyle}>
+      <div style={titleStyle}>
+        {track.name} / {section.name}
+      </div>
+      <div style={paramsRow}>
+        <Select
+          label="Generator"
+          value={currentGen || "silence"}
+          choices={generators}
+          onChange={handleGeneratorChange}
+        />
+        {paramDefs.map((p) => {
+          const val = pattern?.params[p.key] ?? p.default;
+          if (p.type === "choice") {
+            return (
+              <Select
+                key={p.key}
+                label={p.label}
+                value={String(val)}
+                choices={p.choices || []}
+                onChange={(v) => handleParamChange(p.key, v)}
+              />
+            );
+          }
+          if (p.type === "bool") {
+            return (
+              <Toggle
+                key={p.key}
+                label={p.label}
+                value={Boolean(val)}
+                onChange={(v) => handleParamChange(p.key, v)}
+              />
+            );
+          }
+          if (p.type === "int" || p.type === "float") {
+            return (
+              <Knob
+                key={p.key}
+                label={p.label}
+                value={Number(val)}
+                min={p.min ?? 0}
+                max={p.max ?? 100}
+                step={p.step ?? 1}
+                onChange={(v) => handleParamChange(p.key, p.type === "int" ? Math.round(v) : v)}
+              />
+            );
+          }
+          return null;
+        })}
+      </div>
+    </div>
+  );
+}

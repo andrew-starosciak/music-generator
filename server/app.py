@@ -11,6 +11,7 @@ from fastapi import FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
+from server.arrangement_renderer import ArrangementRenderer
 from server.audio import cleanup_old_previews
 from server.param_registry import ParamRegistry
 from server.renderer import PreviewRenderer
@@ -32,11 +33,15 @@ async def lifespan(app: FastAPI):
     state = ParameterStateManager(registry)
     renderer = PreviewRenderer(state)
     sessions = SessionManager()
+    arrangement_renderer = ArrangementRenderer()
+    recipe_sessions = SessionManager("output/dashboard_recipes")
 
     app.state.registry = registry
     app.state.param_state = state
     app.state.renderer = renderer
     app.state.sessions = sessions
+    app.state.arrangement_renderer = arrangement_renderer
+    app.state.recipe_sessions = recipe_sessions
 
     # Periodic cleanup task
     async def cleanup_loop():
@@ -54,6 +59,7 @@ async def lifespan(app: FastAPI):
     yield
     task.cancel()
     renderer.shutdown()
+    arrangement_renderer.shutdown()
 
 
 app = FastAPI(title="Music Engine Dashboard", lifespan=lifespan)
@@ -86,5 +92,7 @@ async def websocket_endpoint(ws: WebSocket):
         app.state.param_state,
         app.state.renderer,
         app.state.sessions,
+        arrangement_renderer=app.state.arrangement_renderer,
+        recipe_sessions=app.state.recipe_sessions,
     )
     await handler.run()

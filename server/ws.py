@@ -9,11 +9,18 @@ from typing import Any
 
 from fastapi import WebSocket, WebSocketDisconnect
 
+from server.arrangement_renderer import ArrangementRenderer
+from server.recipe import Recipe
 from server.renderer import PreviewRenderer
 from server.schemas import (
     ErrorMsg,
     ParamChanged,
     ParamSnapshotMsg,
+    RecipeListResult,
+    RecipeLoaded,
+    RecipeRenderComplete,
+    RecipeRenderError,
+    RecipeRenderStarted,
     RenderComplete,
     RenderError,
     RenderStarted,
@@ -32,11 +39,15 @@ class DashboardWebSocket:
         state: ParameterStateManager,
         renderer: PreviewRenderer,
         sessions: SessionManager,
+        arrangement_renderer: ArrangementRenderer | None = None,
+        recipe_sessions: SessionManager | None = None,
     ) -> None:
         self.ws = ws
         self.state = state
         self.renderer = renderer
         self.sessions = sessions
+        self.arrangement_renderer = arrangement_renderer
+        self.recipe_sessions = recipe_sessions
 
     async def run(self) -> None:
         await self.ws.accept()
@@ -76,6 +87,22 @@ class DashboardWebSocket:
             elif msg_type == "session.list":
                 sessions = self.sessions.list_sessions()
                 await self._send(SessionListResult(sessions=sessions))
+            elif msg_type == "recipe.render_section":
+                await self._handle_recipe_render(msg, scope="section")
+            elif msg_type == "recipe.render_full":
+                await self._handle_recipe_render(msg, scope="full")
+            elif msg_type == "recipe.save":
+                if self.recipe_sessions:
+                    self.recipe_sessions.save(msg["name"], msg["recipe"])
+                    await self._send_json({"type": "recipe.saved", "name": msg["name"]})
+            elif msg_type == "recipe.load":
+                if self.recipe_sessions:
+                    data = self.recipe_sessions.load(msg["name"])
+                    await self._send(RecipeLoaded(name=msg["name"], recipe=data))
+            elif msg_type == "recipe.list":
+                if self.recipe_sessions:
+                    recipes = self.recipe_sessions.list_sessions()
+                    await self._send(RecipeListResult(recipes=recipes))
             else:
                 await self._send(ErrorMsg(error=f"Unknown message type: {msg_type}"))
         except Exception as e:
@@ -100,6 +127,31 @@ class DashboardWebSocket:
         except Exception as e:
             log.error(f"Render error: {traceback.format_exc()}")
             await self._send(RenderError(render_id=render_id, error=str(e)))
+
+    async def _handle_recipe_render(self, msg: dict[str, Any], scope: str) -> None:
+        if not self.arrangement_renderer:
+            await self._send(ErrorMsg(error="Arrangement renderer not available"))
+            return
+        render_id = "pending"
+        try:
+            recipe = Recipe.model_validate(msg["recipe"])
+            await self._send(RecipeRenderStarted(render_id="pending", scope=scope))
+            if scope == "section":
+                result = await self.arrangement_renderer.render_section(recipe, msg["section_id"])
+            else:
+                result = await self.arrangement_renderer.render_full(recipe)
+            render_id = result.render_id
+            audio_url = f"/audio/{result.file_path.name}"
+            await self._send(RecipeRenderComplete(
+                render_id=result.render_id,
+                audio_url=audio_url,
+                duration_sec=result.duration_sec,
+                peak_db=result.peak_db,
+                scope=scope,
+            ))
+        except Exception as e:
+            log.error(f"Recipe render error: {traceback.format_exc()}")
+            await self._send(RecipeRenderError(render_id=render_id, error=str(e)))
 
     async def _send(self, msg: Any) -> None:
         await self.ws.send_text(msg.model_dump_json())

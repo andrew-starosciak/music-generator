@@ -34,6 +34,33 @@ export interface SessionListMsg {
   type: "session.list";
 }
 
+// Recipe messages (Client -> Server)
+export interface RecipeRenderSectionMsg {
+  type: "recipe.render_section";
+  recipe: Record<string, unknown>;
+  section_id: string;
+}
+
+export interface RecipeRenderFullMsg {
+  type: "recipe.render_full";
+  recipe: Record<string, unknown>;
+}
+
+export interface RecipeSaveMsg {
+  type: "recipe.save";
+  name: string;
+  recipe: Record<string, unknown>;
+}
+
+export interface RecipeLoadMsg {
+  type: "recipe.load";
+  name: string;
+}
+
+export interface RecipeListMsg {
+  type: "recipe.list";
+}
+
 export type ClientMessage =
   | ParamSetMsg
   | ParamSetManyMsg
@@ -41,7 +68,12 @@ export type ClientMessage =
   | StateSnapshotMsg
   | SessionSaveMsg
   | SessionLoadMsg
-  | SessionListMsg;
+  | SessionListMsg
+  | RecipeRenderSectionMsg
+  | RecipeRenderFullMsg
+  | RecipeSaveMsg
+  | RecipeLoadMsg
+  | RecipeListMsg;
 
 // Server -> Client
 export interface ParamChangedMsg {
@@ -84,6 +116,44 @@ export interface SessionListResponseMsg {
   sessions: string[];
 }
 
+// Recipe messages (Server -> Client)
+export interface RecipeRenderStartedMsg {
+  type: "recipe.render.started";
+  render_id: string;
+  scope: string;
+}
+
+export interface RecipeRenderCompleteMsg {
+  type: "recipe.render.complete";
+  render_id: string;
+  audio_url: string;
+  duration_sec: number;
+  peak_db: number;
+  scope: string;
+}
+
+export interface RecipeRenderErrorMsg {
+  type: "recipe.render.error";
+  render_id: string;
+  error: string;
+}
+
+export interface RecipeLoadedMsg {
+  type: "recipe.loaded";
+  name: string;
+  recipe: Record<string, unknown>;
+}
+
+export interface RecipeListResponseMsg {
+  type: "recipe.list";
+  recipes: string[];
+}
+
+export interface RecipeSavedMsg {
+  type: "recipe.saved";
+  name: string;
+}
+
 export type ServerMessage =
   | ParamChangedMsg
   | ParamSnapshotResponseMsg
@@ -91,4 +161,10 @@ export type ServerMessage =
   | RenderCompleteMsg
   | RenderErrorMsg
   | ErrorResponseMsg
-  | SessionListResponseMsg;
+  | SessionListResponseMsg
+  | RecipeRenderStartedMsg
+  | RecipeRenderCompleteMsg
+  | RecipeRenderErrorMsg
+  | RecipeLoadedMsg
+  | RecipeListResponseMsg
+  | RecipeSavedMsg;
