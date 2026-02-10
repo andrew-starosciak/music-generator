@@ -109,10 +109,29 @@ def _sidechain_compress(
 # Super Saw oscillator — the progressive house sound
 # ---------------------------------------------------------------------------
 
+def _polyblep(phase: np.ndarray, dt: float) -> np.ndarray:
+    """PolyBLEP correction for band-limited waveforms.
+
+    Smooths the discontinuity at phase=0/1 to suppress aliasing.
+    *dt* is frequency / sample_rate (phase increment per sample).
+    """
+    blep = np.zeros_like(phase)
+    # Rising edge at phase ≈ 0 (wrapped from 1)
+    mask1 = phase < dt
+    t1 = phase[mask1] / dt
+    blep[mask1] = 2.0 * t1 - t1 * t1 - 1.0
+    # Falling side at phase ≈ 1
+    mask2 = phase > (1.0 - dt)
+    t2 = (phase[mask2] - 1.0) / dt
+    blep[mask2] = t2 * t2 + 2.0 * t2 + 1.0
+    return blep
+
+
 def _render_supersaw(freq: float, num_samples: int, sr: int,
                      num_voices: int = 7, detune_cents: float = 25.0) -> np.ndarray:
     """Render a unison-detuned super saw wave (JP-8000 style).
 
+    Uses PolyBLEP anti-aliasing to suppress aliasing artifacts.
     *num_voices* oscillators spread across *detune_cents*. Center voice is
     loudest, outer voices progressively softer for a focused but wide sound.
     """
@@ -124,10 +143,10 @@ def _render_supersaw(freq: float, num_samples: int, sr: int,
     for i in range(num_voices):
         offset = (i - center) * detune_cents / max(center, 1)
         voice_freq = freq * (2.0 ** (offset / 1200.0))
-        # Band-limited-ish saw: use phase modulation with slight randomness
-        # to reduce aliasing artifacts at high frequencies
+        dt = voice_freq / sr  # phase increment per sample
         phase = (voice_freq * t + i * 0.13) % 1.0
-        saw = 2.0 * phase - 1.0
+        # Naive saw + PolyBLEP correction
+        saw = 2.0 * phase - 1.0 - _polyblep(phase, dt)
         gain = 1.0 - 0.12 * abs(i - center)
         out += saw * gain
         total_gain += gain
@@ -144,11 +163,15 @@ def _apply_lp_sweep(audio: np.ndarray, sr: int,
                     start_hz: float, end_hz: float,
                     Q: float = 0.707) -> np.ndarray:
     """Apply lowpass filter sweeping from *start_hz* to *end_hz* over duration."""
-    from scipy.signal import sosfilt
+    from scipy.signal import sosfilt, sosfilt_zi
 
     chunk_size = max(int(0.015 * sr), 256)  # 15ms chunks
     n_chunks = (len(audio) + chunk_size - 1) // chunk_size
     out = np.zeros_like(audio)
+
+    # Carry filter state between chunks to avoid clicks
+    sos = _biquad_lp_sos(start_hz, sr, Q)
+    zi = sosfilt_zi(sos) * audio[0]
 
     for ci in range(n_chunks):
         s = ci * chunk_size
@@ -157,7 +180,7 @@ def _apply_lp_sweep(audio: np.ndarray, sr: int,
         cutoff = start_hz + (end_hz - start_hz) * progress
         cutoff = np.clip(cutoff, 30, sr * 0.45)
         sos = _biquad_lp_sos(cutoff, sr, Q)
-        out[s:e] = sosfilt(sos, audio[s:e])
+        out[s:e], zi = sosfilt(sos, audio[s:e], zi=zi)
 
     return out
 
@@ -166,11 +189,16 @@ def _apply_lp_lfo(audio: np.ndarray, sr: int,
                   base_hz: float = 2000.0, depth_hz: float = 1500.0,
                   rate_hz: float = 0.2, Q: float = 0.707) -> np.ndarray:
     """Apply lowpass filter with LFO-modulated cutoff for evolving pads."""
-    from scipy.signal import sosfilt
+    from scipy.signal import sosfilt, sosfilt_zi
 
     chunk_size = max(int(0.015 * sr), 256)
     n_chunks = (len(audio) + chunk_size - 1) // chunk_size
     out = np.zeros_like(audio)
+
+    # Carry filter state between chunks to avoid clicks
+    init_cutoff = np.clip(base_hz, 50, sr * 0.45)
+    sos = _biquad_lp_sos(init_cutoff, sr, Q)
+    zi = sosfilt_zi(sos) * audio[0]
 
     for ci in range(n_chunks):
         s = ci * chunk_size
@@ -179,7 +207,7 @@ def _apply_lp_lfo(audio: np.ndarray, sr: int,
         cutoff = base_hz + depth_hz * np.sin(2.0 * np.pi * rate_hz * t)
         cutoff = np.clip(cutoff, 50, sr * 0.45)
         sos = _biquad_lp_sos(cutoff, sr, Q)
-        out[s:e] = sosfilt(sos, audio[s:e])
+        out[s:e], zi = sosfilt(sos, audio[s:e], zi=zi)
 
     return out
 
@@ -310,18 +338,23 @@ def _fast_render_mau5_pluck(notes: list[Note], total_samples: int,
 
         # Resonant filter envelope: 8kHz → 600Hz in ~250ms, Q=3 for the ping
         filter_decay = min(int(0.25 * sr), dur_samp)
-        n_chunks = max(1, (dur_samp + 660 - 1) // 660)  # ~15ms chunks
-        from scipy.signal import sosfilt
+        chunk_sz = max(int(0.015 * sr), 256)  # ~15ms chunks
+        n_chunks = max(1, (dur_samp + chunk_sz - 1) // chunk_sz)
+        from scipy.signal import sosfilt, sosfilt_zi
         filtered = np.zeros(dur_samp, dtype=np.float64)
+        raw64 = raw.astype(np.float64)
+        # Init filter state at starting cutoff
+        init_sos = _biquad_lp_sos(8000.0, sr, Q=3.0)
+        zi = sosfilt_zi(init_sos) * raw64[0]
         for ci in range(n_chunks):
-            s = ci * 660
-            e = min(s + 660, dur_samp)
+            s = ci * chunk_sz
+            e = min(s + chunk_sz, dur_samp)
             progress = min(s / max(filter_decay, 1), 1.0)
             # Exponential sweep: fast at start, slow at end
             cutoff = 600.0 + 7400.0 * np.exp(-5.0 * progress)
             cutoff = np.clip(cutoff, 200, sr * 0.45)
             sos = _biquad_lp_sos(cutoff, sr, Q=3.0)
-            filtered[s:e] = sosfilt(sos, raw[s:e].astype(np.float64))
+            filtered[s:e], zi = sosfilt(sos, raw64[s:e], zi=zi)
 
         # Amplitude envelope: fast attack, medium decay
         decay_samp = min(int(0.5 * sr), dur_samp)
