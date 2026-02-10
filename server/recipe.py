@@ -381,6 +381,12 @@ _BPB_GENERATORS = {
 }
 # Generators that accept bpm as a keyword argument
 _BPM_GENERATORS = {"hihat_trap", "hihat_dark_trap", "dark_trap_melody", "saint_jhn_melody", "dark_chords", "dark_arp"}
+# Generators that accept seed as a keyword argument
+_SEED_GENERATORS = {
+    "hihat_16th", "hihat_building", "ride_8th",
+    "pluck_arp", "evolving_melody",
+    "dark_trap_melody", "saint_jhn_melody", "dark_arp",
+}
 
 
 def generate_pattern(
@@ -413,8 +419,8 @@ def generate_pattern(
     if name in _BPM_GENERATORS:
         params["bpm"] = bpm
 
-    # Combine global seed with pattern seed
-    if global_seed is not None:
+    # Combine global seed with pattern seed (only for generators that accept it)
+    if global_seed is not None and name in _SEED_GENERATORS:
         if "seed" in params:
             params["seed"] = (int(params["seed"]) + global_seed) % 10000
         else:
