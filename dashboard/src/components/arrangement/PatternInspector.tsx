@@ -12,11 +12,13 @@ const GENERATORS_BY_TYPE: Record<string, string[]> = {
     "clap_2_4", "ride_8th", "silence",
   ],
   bass: [
-    "trap_808_pattern", "sub_bass_sustained", "sub_bass_progression", "sub_bass_drop", "silence",
+    "trap_808_pattern", "sub_bass_sustained", "sub_bass_progression", "sub_bass_drop",
+    "octave_bass", "silence",
   ],
   melody: [
     "dark_trap_melody", "saint_jhn_melody", "dark_arp", "minimal_melody",
-    "pluck_arp", "chord_stab", "evolving_melody", "silence",
+    "pluck_arp", "chord_stab", "evolving_melody",
+    "prog_lead", "sustained_lead", "call_response", "silence",
   ],
   pad: ["dark_chords", "pad_progression", "silence"],
   fx: ["noise_riser", "silence"],
@@ -84,6 +86,7 @@ const GENERATOR_PARAMS: Record<string, ParamDef[]> = {
   ],
   pad_progression: [
     { key: "root", label: "Root", type: "int", min: 36, max: 72, step: 1, default: 53 },
+    { key: "progression", label: "Chords", type: "choice", choices: ["i-bVI-bIII-bVII", "i-bVII-bVI-bVII", "i-iv-bVI-bVII", "i-bIII-bVII-iv"], default: "i-bVI-bIII-bVII" },
   ],
   minimal_melody: [
     { key: "root", label: "Root", type: "int", min: 48, max: 84, step: 1, default: 65 },
@@ -97,16 +100,37 @@ const GENERATOR_PARAMS: Record<string, ParamDef[]> = {
   pluck_arp: [
     { key: "root", label: "Root", type: "int", min: 36, max: 72, step: 1, default: 53 },
     { key: "seed", label: "Seed", type: "int", min: 0, max: 9999, step: 1, default: 42 },
+    { key: "progression", label: "Chords", type: "choice", choices: ["i-bVI-bIII-bVII", "i-bVII-bVI-bVII", "i-iv-bVI-bVII", "i-bIII-bVII-iv"], default: "i-bVI-bIII-bVII" },
   ],
   chord_stab: [
     { key: "root", label: "Root", type: "int", min: 36, max: 72, step: 1, default: 53 },
     { key: "seed", label: "Seed", type: "int", min: 0, max: 9999, step: 1, default: 42 },
     { key: "style", label: "Style", type: "choice", choices: ["offbeat", "syncopated", "pumping"], default: "offbeat" },
+    { key: "progression", label: "Chords", type: "choice", choices: ["i-bVI-bIII-bVII", "i-bVII-bVI-bVII", "i-iv-bVI-bVII", "i-bIII-bVII-iv"], default: "i-bVI-bIII-bVII" },
   ],
   noise_riser: [],
   evolving_melody: [
     { key: "root", label: "Root", type: "int", min: 48, max: 84, step: 1, default: 65 },
     { key: "seed", label: "Seed", type: "int", min: 0, max: 9999, step: 1, default: 42 },
+  ],
+  // Chord-aware generators
+  prog_lead: [
+    { key: "root", label: "Root", type: "int", min: 36, max: 72, step: 1, default: 53 },
+    { key: "seed", label: "Seed", type: "int", min: 0, max: 9999, step: 1, default: 42 },
+    { key: "progression", label: "Chords", type: "choice", choices: ["i-bVI-bIII-bVII", "i-bVII-bVI-bVII", "i-iv-bVI-bVII", "i-bIII-bVII-iv"], default: "i-bVI-bIII-bVII" },
+  ],
+  octave_bass: [
+    { key: "root", label: "Root", type: "int", min: 24, max: 48, step: 1, default: 29 },
+    { key: "progression", label: "Chords", type: "choice", choices: ["i-bVI-bIII-bVII", "i-bVII-bVI-bVII", "i-iv-bVI-bVII", "i-bIII-bVII-iv"], default: "i-bVI-bIII-bVII" },
+  ],
+  sustained_lead: [
+    { key: "root", label: "Root", type: "int", min: 36, max: 72, step: 1, default: 53 },
+    { key: "progression", label: "Chords", type: "choice", choices: ["i-bVI-bIII-bVII", "i-bVII-bVI-bVII", "i-iv-bVI-bVII", "i-bIII-bVII-iv"], default: "i-bVI-bIII-bVII" },
+  ],
+  call_response: [
+    { key: "root", label: "Root", type: "int", min: 36, max: 72, step: 1, default: 53 },
+    { key: "seed", label: "Seed", type: "int", min: 0, max: 9999, step: 1, default: 42 },
+    { key: "progression", label: "Chords", type: "choice", choices: ["i-bVI-bIII-bVII", "i-bVII-bVI-bVII", "i-iv-bVI-bVII", "i-bIII-bVII-iv"], default: "i-bVI-bIII-bVII" },
   ],
 };
 

@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from engine.composition import trap_patterns, melody_gen
 from engine.composition.hihat_engine import HiHatEngine
+from engine.composition.theory import chord_progression as _theory_progression
 from engine.core.types import Note
 
 
@@ -59,6 +60,45 @@ class Recipe(BaseModel):
     globals: RecipeGlobal = Field(default_factory=RecipeGlobal)
     tracks: list[RecipeTrack] = Field(default_factory=list)
     sections: list[RecipeSection] = Field(default_factory=list)
+
+
+# --- Shared Chord Progression System ---
+
+PROGRESSIONS: dict[str, list[str]] = {
+    "i-bVI-bIII-bVII": ["i", "VI", "III", "VII"],       # Classic Deadmau5
+    "i-bVII-bVI-bVII": ["i", "VII", "VI", "VII"],        # Moody
+    "i-iv-bVI-bVII":   ["i", "iv", "VI", "VII"],         # Emotional
+    "i-bIII-bVII-iv":  ["i", "III", "VII", "iv"],        # Strobe-ish
+}
+
+
+def _build_chords(root: int, progression: str = "i-bVI-bIII-bVII",
+                  scale_type: str = "minor") -> list[list[int]]:
+    """Build chords from a named progression using the theory system."""
+    numerals = PROGRESSIONS.get(progression, PROGRESSIONS["i-bVI-bIII-bVII"])
+    return _theory_progression(root, numerals, scale_type)
+
+
+def _voice_lead(chords: list[list[int]]) -> list[list[int]]:
+    """Apply close voicing: invert notes so successive chords stay near each other."""
+    if not chords:
+        return chords
+    result = [list(chords[0])]
+    for i in range(1, len(chords)):
+        prev_center = sum(result[-1]) / len(result[-1])
+        voiced = []
+        for note in chords[i]:
+            # Find the octave placement closest to the previous chord center
+            best = note
+            best_dist = abs(note - prev_center)
+            for shift in (-12, 12):
+                candidate = note + shift
+                if 0 <= candidate <= 127 and abs(candidate - prev_center) < best_dist:
+                    best = candidate
+                    best_dist = abs(candidate - prev_center)
+            voiced.append(best)
+        result.append(sorted(voiced))
+    return result
 
 
 # --- Generator Dispatch ---
@@ -190,23 +230,19 @@ def _sub_bass_drop(bars: int, bpb: int, root: int = 29, **_: Any) -> list[Note]:
     return notes
 
 
-def _pad_progression(bars: int, bpb: int, root: int = 53, **_: Any) -> list[Note]:
-    """Minor chord progression: i -> bVI -> bIII -> bVII (4-bar loop).
+def _pad_progression(bars: int, bpb: int, root: int = 53,
+                     progression: str = "i-bVI-bIII-bVII", **_: Any) -> list[Note]:
+    """Chord progression pad (4-bar loop). Uses shared chord system.
 
     root = lowest note of chord i (e.g. 53 = F3 for F minor).
     """
-    # Build triads relative to root
-    chords = [
-        [root, root + 3, root + 7],          # i minor
-        [root - 4, root, root + 3],           # bVI major
-        [root + 3, root + 7, root + 10],      # bIII major
-        [root - 2, root + 2, root + 5],       # bVII major
-    ]
+    chords = _voice_lead(_build_chords(root, progression))
+    n_chords = len(chords)
     notes = []
-    reps = max(1, bars // 4)
+    reps = max(1, bars // n_chords)
     for rep in range(reps):
         for ci, chord in enumerate(chords):
-            bar_idx = rep * 4 + ci
+            bar_idx = rep * n_chords + ci
             if bar_idx >= bars:
                 break
             beat = bar_idx * bpb
@@ -263,26 +299,28 @@ def _ride_8th(bars: int, bpb: int, seed: int = 42, **_: Any) -> list[Note]:
     return notes
 
 
-def _pluck_arp(bars: int, bpb: int, root: int = 53, seed: int = 42, **_: Any) -> list[Note]:
+def _pluck_arp(bars: int, bpb: int, root: int = 53, seed: int = 42,
+               progression: str = "i-bVI-bIII-bVII", **_: Any) -> list[Note]:
     """16th-note pluck arpeggio cycling through chord tones of the progression.
 
-    Same chords as pad_progression (i -> bVI -> bIII -> bVII), arpeggiated
-    in 16ths with velocity groove and occasional ghost note skips.
+    Uses shared chord system with octave doublings for 4-note arp cycling.
     """
     import numpy as _np
     rng = _np.random.RandomState(seed)
-    # 4-note voicings for arp cycling
-    chords = [
-        [root, root + 3, root + 7, root + 12],          # i minor + oct
-        [root - 4, root, root + 3, root + 8],            # bVI major + oct
-        [root + 3, root + 7, root + 10, root + 15],      # bIII major + oct
-        [root - 2, root + 2, root + 5, root + 10],       # bVII major + oct
-    ]
+    base_chords = _voice_lead(_build_chords(root, progression))
+    # Add octave doubling of root for 4-note arp voicing
+    chords = []
+    for ch in base_chords:
+        voiced = list(ch)
+        if len(voiced) < 4:
+            voiced.append(voiced[0] + 12)
+        chords.append(voiced)
+    n_chords = len(chords)
     notes = []
-    reps = max(1, bars // 4)
+    reps = max(1, bars // n_chords)
     for rep in range(reps):
         for ci, chord in enumerate(chords):
-            bar_idx = rep * 4 + ci
+            bar_idx = rep * n_chords + ci
             if bar_idx >= bars:
                 break
             for step in range(bpb * 4):  # 16th notes
@@ -308,7 +346,8 @@ def _noise_riser(bars: int, bpb: int, **_: Any) -> list[Note]:
 
 
 def _chord_stab(bars: int, bpb: int, root: int = 53, seed: int = 42,
-                style: str = "offbeat", **_: Any) -> list[Note]:
+                style: str = "offbeat",
+                progression: str = "i-bVI-bIII-bVII", **_: Any) -> list[Note]:
     """Rhythmic chord stab patterns — syncopated chord hits for supersaw stabs.
 
     Styles:
@@ -319,29 +358,22 @@ def _chord_stab(bars: int, bpb: int, root: int = 53, seed: int = 42,
     import numpy as _np
     rng = _np.random.RandomState(seed)
 
-    # Same chord voicings as pad_progression
-    chords = [
-        [root, root + 3, root + 7],          # i minor
-        [root - 4, root, root + 3],           # bVI major
-        [root + 3, root + 7, root + 10],      # bIII major
-        [root - 2, root + 2, root + 5],       # bVII major
-    ]
+    chords = _voice_lead(_build_chords(root, progression))
+    n_chords = len(chords)
 
     notes: list[Note] = []
-    reps = max(1, bars // 4)
+    reps = max(1, bars // n_chords)
 
     for rep in range(reps):
         for ci, chord in enumerate(chords):
-            bar_idx = rep * 4 + ci
+            bar_idx = rep * n_chords + ci
             if bar_idx >= bars:
                 break
             base = bar_idx * bpb
 
             if style == "offbeat":
-                # Hits on the 'and' of beats 1, 2, 3, 4
                 hits = [(0.5, 90), (1.5, 75), (2.5, 90), (3.5, 75)]
             elif style == "syncopated":
-                # Irregular pattern with accents
                 hits = [(0.0, 100), (1.5, 80), (2.0, 70), (3.0, 90), (3.5, 75)]
             else:  # pumping
                 hits = [(0.0, 100), (1.0, 75), (2.0, 95), (3.0, 75)]
@@ -388,6 +420,112 @@ def _evolving_melody(bars: int, bpb: int, root: int = 65, seed: int = 42, **_: A
     return notes
 
 
+def _prog_lead(bars: int, bpb: int, root: int = 53, seed: int = 42,
+               progression: str = "i-bVI-bIII-bVII", **_: Any) -> list[Note]:
+    """Melody from chord tones — root on beat 1, passing tone beat 2, top on beat 3."""
+    import numpy as _np
+    rng = _np.random.RandomState(seed)
+    chords = _build_chords(root + 12, progression)  # octave above pad root
+    n_chords = len(chords)
+    notes = []
+    reps = max(1, bars // n_chords)
+    for rep in range(reps):
+        for ci, ch in enumerate(chords):
+            bar_idx = rep * n_chords + ci
+            if bar_idx >= bars:
+                break
+            beat = bar_idx * bpb
+            # Beat 1: chord root
+            notes.append(Note(pitch=ch[0], velocity=85, start=beat, duration=1.5))
+            # Beat 2: passing tone snapped to minor scale
+            mid = (ch[0] + ch[1]) // 2 if len(ch) > 1 else ch[0] + 2
+            minor_iv = [0, 2, 3, 5, 7, 8, 10]
+            passing = min(range(mid - 1, mid + 2),
+                          key=lambda p: (0 if (p - root) % 12 in minor_iv else 1, abs(p - mid)))
+            notes.append(Note(pitch=passing, velocity=65, start=beat + 2.0, duration=1.0))
+            # Beat 3: top chord tone
+            top = ch[-1]
+            notes.append(Note(pitch=top, velocity=75, start=beat + 3.0, duration=1.0))
+            # Subtle variation: occasional extra note
+            if rng.random() > 0.5:
+                extra = ch[rng.randint(0, len(ch))]
+                notes.append(Note(pitch=extra, velocity=55, start=beat + 1.0, duration=0.5))
+    return notes
+
+
+def _octave_bass(bars: int, bpb: int, root: int = 29,
+                 progression: str = "i-bVI-bIII-bVII", **_: Any) -> list[Note]:
+    """Root + octave bass pattern following chord roots."""
+    chords = _build_chords(root, progression)
+    n_chords = len(chords)
+    notes = []
+    reps = max(1, bars // n_chords)
+    for rep in range(reps):
+        for ci, ch in enumerate(chords):
+            bar_idx = rep * n_chords + ci
+            if bar_idx >= bars:
+                break
+            beat = bar_idx * bpb
+            bass_root = ch[0]
+            # Beat 1: sustained root
+            notes.append(Note(pitch=bass_root, velocity=120, start=beat, duration=2.5))
+            # Beat 3: octave hit
+            notes.append(Note(pitch=bass_root + 12, velocity=100, start=beat + 2.0, duration=1.0))
+            # Beat 3.5: pickup note
+            notes.append(Note(pitch=bass_root + 12, velocity=85, start=beat + 3.5, duration=0.5))
+    return notes
+
+
+def _sustained_lead(bars: int, bpb: int, root: int = 53,
+                    progression: str = "i-bVI-bIII-bVII", **_: Any) -> list[Note]:
+    """Holds the top note of each chord for the full bar — designed for filter sweeps."""
+    chords = _voice_lead(_build_chords(root, progression))
+    n_chords = len(chords)
+    notes = []
+    reps = max(1, bars // n_chords)
+    for rep in range(reps):
+        for ci, ch in enumerate(chords):
+            bar_idx = rep * n_chords + ci
+            if bar_idx >= bars:
+                break
+            beat = bar_idx * bpb
+            notes.append(Note(pitch=ch[-1], velocity=80, start=beat, duration=float(bpb)))
+    return notes
+
+
+def _call_response(bars: int, bpb: int, root: int = 53, seed: int = 42,
+                   progression: str = "i-bVI-bIII-bVII", **_: Any) -> list[Note]:
+    """Question/answer melody: even bars ascend (call), odd bars descend (response)."""
+    import numpy as _np
+    rng = _np.random.RandomState(seed)
+    chords = _build_chords(root + 12, progression)
+    n_chords = len(chords)
+    notes = []
+    reps = max(1, bars // n_chords)
+    for rep in range(reps):
+        for ci, ch in enumerate(chords):
+            bar_idx = rep * n_chords + ci
+            if bar_idx >= bars:
+                break
+            beat = bar_idx * bpb
+            tones = sorted(ch)
+            if bar_idx % 2 == 0:
+                # Call: ascending phrase
+                for i, tone in enumerate(tones[:3]):
+                    t = beat + i * 1.0 + rng.uniform(-0.05, 0.05)
+                    notes.append(Note(pitch=tone, velocity=75 + rng.randint(0, 10),
+                                      start=max(beat, t), duration=0.8))
+            else:
+                # Response: descending phrase resolving down
+                for i, tone in enumerate(reversed(tones[:3])):
+                    t = beat + i * 1.0 + rng.uniform(-0.05, 0.05)
+                    notes.append(Note(pitch=tone, velocity=70 + rng.randint(0, 10),
+                                      start=max(beat, t), duration=0.8))
+                # Resolve to root
+                notes.append(Note(pitch=tones[0], velocity=80, start=beat + 3.0, duration=1.0))
+    return notes
+
+
 GENERATORS: dict[str, Any] = {
     # Trap
     "trap_kick": trap_patterns.trap_kick,
@@ -417,6 +555,11 @@ GENERATORS: dict[str, Any] = {
     "chord_stab": _chord_stab,
     "noise_riser": _noise_riser,
     "evolving_melody": _evolving_melody,
+    # Chord-aware generators
+    "prog_lead": _prog_lead,
+    "octave_bass": _octave_bass,
+    "sustained_lead": _sustained_lead,
+    "call_response": _call_response,
     # Utility
     "silence": _silence,
 }
@@ -430,6 +573,7 @@ _BPB_GENERATORS = {
     "pad_progression", "minimal_melody",
     "clap_2_4", "ride_8th", "pluck_arp", "chord_stab",
     "noise_riser", "evolving_melody",
+    "prog_lead", "octave_bass", "sustained_lead", "call_response",
 }
 # Generators that accept bpm as a keyword argument
 _BPM_GENERATORS = {"hihat_trap", "hihat_dark_trap", "dark_trap_melody", "saint_jhn_melody", "dark_chords", "dark_arp"}
@@ -438,6 +582,7 @@ _SEED_GENERATORS = {
     "hihat_16th", "hihat_building", "ride_8th",
     "pluck_arp", "chord_stab", "evolving_melody",
     "dark_trap_melody", "saint_jhn_melody", "dark_arp",
+    "prog_lead", "call_response",
 }
 
 
