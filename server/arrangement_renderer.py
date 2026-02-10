@@ -294,12 +294,13 @@ def _fast_render_supersaw_stab(notes: list[Note], total_samples: int,
                                    start_hz=6000.0, end_hz=1200.0, Q=1.5)
 
         # Punchy envelope: instant attack, fast decay (150ms), low sustain
-        decay_samp = min(int(0.15 * sr), dur_samp)
         env = np.zeros(dur_samp, dtype=np.float64)
         att = max(1, int(0.003 * sr))
         env[:att] = np.linspace(0, 1, att)
         sus = 0.25
-        env[att:att + decay_samp] = 1.0 - (1.0 - sus) * np.linspace(0, 1, decay_samp) ** 0.5
+        decay_samp = min(int(0.15 * sr), dur_samp - att)
+        if decay_samp > 0:
+            env[att:att + decay_samp] = 1.0 - (1.0 - sus) * np.linspace(0, 1, decay_samp) ** 0.5
         if att + decay_samp < dur_samp:
             env[att + decay_samp:] = sus
         # Release

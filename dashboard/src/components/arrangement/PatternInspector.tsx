@@ -16,7 +16,7 @@ const GENERATORS_BY_TYPE: Record<string, string[]> = {
   ],
   melody: [
     "dark_trap_melody", "saint_jhn_melody", "dark_arp", "minimal_melody",
-    "pluck_arp", "evolving_melody", "silence",
+    "pluck_arp", "chord_stab", "evolving_melody", "silence",
   ],
   pad: ["dark_chords", "pad_progression", "silence"],
   fx: ["noise_riser", "silence"],
@@ -97,6 +97,11 @@ const GENERATOR_PARAMS: Record<string, ParamDef[]> = {
   pluck_arp: [
     { key: "root", label: "Root", type: "int", min: 36, max: 72, step: 1, default: 53 },
     { key: "seed", label: "Seed", type: "int", min: 0, max: 9999, step: 1, default: 42 },
+  ],
+  chord_stab: [
+    { key: "root", label: "Root", type: "int", min: 36, max: 72, step: 1, default: 53 },
+    { key: "seed", label: "Seed", type: "int", min: 0, max: 9999, step: 1, default: 42 },
+    { key: "style", label: "Style", type: "choice", choices: ["offbeat", "syncopated", "pumping"], default: "offbeat" },
   ],
   noise_riser: [],
   evolving_melody: [

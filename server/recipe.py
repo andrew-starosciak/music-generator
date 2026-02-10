@@ -307,6 +307,56 @@ def _noise_riser(bars: int, bpb: int, **_: Any) -> list[Note]:
     return [Note(pitch=0, velocity=100, start=0, duration=float(bars * bpb))]
 
 
+def _chord_stab(bars: int, bpb: int, root: int = 53, seed: int = 42,
+                style: str = "offbeat", **_: Any) -> list[Note]:
+    """Rhythmic chord stab patterns — syncopated chord hits for supersaw stabs.
+
+    Styles:
+      - offbeat: hits on the 'and' of each beat (classic house)
+      - syncopated: irregular rhythmic pattern with accents
+      - pumping: every beat with alternating velocity (four-on-floor energy)
+    """
+    import numpy as _np
+    rng = _np.random.RandomState(seed)
+
+    # Same chord voicings as pad_progression
+    chords = [
+        [root, root + 3, root + 7],          # i minor
+        [root - 4, root, root + 3],           # bVI major
+        [root + 3, root + 7, root + 10],      # bIII major
+        [root - 2, root + 2, root + 5],       # bVII major
+    ]
+
+    notes: list[Note] = []
+    reps = max(1, bars // 4)
+
+    for rep in range(reps):
+        for ci, chord in enumerate(chords):
+            bar_idx = rep * 4 + ci
+            if bar_idx >= bars:
+                break
+            base = bar_idx * bpb
+
+            if style == "offbeat":
+                # Hits on the 'and' of beats 1, 2, 3, 4
+                hits = [(0.5, 90), (1.5, 75), (2.5, 90), (3.5, 75)]
+            elif style == "syncopated":
+                # Irregular pattern with accents
+                hits = [(0.0, 100), (1.5, 80), (2.0, 70), (3.0, 90), (3.5, 75)]
+            else:  # pumping
+                hits = [(0.0, 100), (1.0, 75), (2.0, 95), (3.0, 75)]
+
+            for offset, vel in hits:
+                vel += rng.randint(-5, 6)
+                for pitch in chord:
+                    notes.append(Note(
+                        pitch=pitch, velocity=min(127, max(40, vel)),
+                        start=base + offset, duration=0.3,
+                    ))
+
+    return notes
+
+
 def _evolving_melody(bars: int, bpb: int, root: int = 65, seed: int = 42, **_: Any) -> list[Note]:
     """Melody that subtly evolves each 4-bar repeat — Deadmau5-style hypnotic variation."""
     import numpy as _np
@@ -364,6 +414,7 @@ GENERATORS: dict[str, Any] = {
     "clap_2_4": _clap_2_4,
     "ride_8th": _ride_8th,
     "pluck_arp": _pluck_arp,
+    "chord_stab": _chord_stab,
     "noise_riser": _noise_riser,
     "evolving_melody": _evolving_melody,
     # Utility
@@ -377,14 +428,15 @@ _BPB_GENERATORS = {
     "four_on_floor", "hihat_8th", "hihat_16th", "hihat_building",
     "sub_bass_sustained", "sub_bass_progression", "sub_bass_drop",
     "pad_progression", "minimal_melody",
-    "clap_2_4", "ride_8th", "pluck_arp", "noise_riser", "evolving_melody",
+    "clap_2_4", "ride_8th", "pluck_arp", "chord_stab",
+    "noise_riser", "evolving_melody",
 }
 # Generators that accept bpm as a keyword argument
 _BPM_GENERATORS = {"hihat_trap", "hihat_dark_trap", "dark_trap_melody", "saint_jhn_melody", "dark_chords", "dark_arp"}
 # Generators that accept seed as a keyword argument
 _SEED_GENERATORS = {
     "hihat_16th", "hihat_building", "ride_8th",
-    "pluck_arp", "evolving_melody",
+    "pluck_arp", "chord_stab", "evolving_melody",
     "dark_trap_melody", "saint_jhn_melody", "dark_arp",
 }
 
