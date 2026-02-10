@@ -34,12 +34,13 @@ const inputStyle: CSSProperties = {
   width: 100,
 };
 
-const TRACK_TYPES = ["drums", "bass", "melody", "pad"];
+const TRACK_TYPES = ["drums", "bass", "melody", "pad", "fx"];
 const PATCHES: Record<string, string[]> = {
   drums: ["drums"],
-  bass: ["808"],
-  melody: ["pluck", "lead", "sine"],
-  pad: ["sine"],
+  bass: ["808", "reese"],
+  melody: ["pluck", "lead", "arp", "mau5_pluck", "stab", "sine"],
+  pad: ["sine", "supersaw"],
+  fx: ["noise"],
 };
 
 export default function TrackConfig() {

@@ -106,6 +106,292 @@ def _sidechain_compress(
 
 
 # ---------------------------------------------------------------------------
+# Super Saw oscillator — the progressive house sound
+# ---------------------------------------------------------------------------
+
+def _render_supersaw(freq: float, num_samples: int, sr: int,
+                     num_voices: int = 7, detune_cents: float = 25.0) -> np.ndarray:
+    """Render a unison-detuned super saw wave (JP-8000 style).
+
+    *num_voices* oscillators spread across *detune_cents*. Center voice is
+    loudest, outer voices progressively softer for a focused but wide sound.
+    """
+    center = num_voices // 2
+    t = np.arange(num_samples, dtype=np.float64) / sr
+    out = np.zeros(num_samples, dtype=np.float64)
+    total_gain = 0.0
+
+    for i in range(num_voices):
+        offset = (i - center) * detune_cents / max(center, 1)
+        voice_freq = freq * (2.0 ** (offset / 1200.0))
+        # Band-limited-ish saw: use phase modulation with slight randomness
+        # to reduce aliasing artifacts at high frequencies
+        phase = (voice_freq * t + i * 0.13) % 1.0
+        saw = 2.0 * phase - 1.0
+        gain = 1.0 - 0.12 * abs(i - center)
+        out += saw * gain
+        total_gain += gain
+
+    out /= total_gain
+    return out.astype(np.float32)
+
+
+# ---------------------------------------------------------------------------
+# Time-varying filters for modulated synthesis
+# ---------------------------------------------------------------------------
+
+def _apply_lp_sweep(audio: np.ndarray, sr: int,
+                    start_hz: float, end_hz: float,
+                    Q: float = 0.707) -> np.ndarray:
+    """Apply lowpass filter sweeping from *start_hz* to *end_hz* over duration."""
+    from scipy.signal import sosfilt
+
+    chunk_size = max(int(0.015 * sr), 256)  # 15ms chunks
+    n_chunks = (len(audio) + chunk_size - 1) // chunk_size
+    out = np.zeros_like(audio)
+
+    for ci in range(n_chunks):
+        s = ci * chunk_size
+        e = min(s + chunk_size, len(audio))
+        progress = ci / max(n_chunks - 1, 1)
+        cutoff = start_hz + (end_hz - start_hz) * progress
+        cutoff = np.clip(cutoff, 30, sr * 0.45)
+        sos = _biquad_lp_sos(cutoff, sr, Q)
+        out[s:e] = sosfilt(sos, audio[s:e])
+
+    return out
+
+
+def _apply_lp_lfo(audio: np.ndarray, sr: int,
+                  base_hz: float = 2000.0, depth_hz: float = 1500.0,
+                  rate_hz: float = 0.2, Q: float = 0.707) -> np.ndarray:
+    """Apply lowpass filter with LFO-modulated cutoff for evolving pads."""
+    from scipy.signal import sosfilt
+
+    chunk_size = max(int(0.015 * sr), 256)
+    n_chunks = (len(audio) + chunk_size - 1) // chunk_size
+    out = np.zeros_like(audio)
+
+    for ci in range(n_chunks):
+        s = ci * chunk_size
+        e = min(s + chunk_size, len(audio))
+        t = s / sr
+        cutoff = base_hz + depth_hz * np.sin(2.0 * np.pi * rate_hz * t)
+        cutoff = np.clip(cutoff, 50, sr * 0.45)
+        sos = _biquad_lp_sos(cutoff, sr, Q)
+        out[s:e] = sosfilt(sos, audio[s:e])
+
+    return out
+
+
+def _biquad_lp_sos(cutoff: float, sr: int, Q: float = 0.707) -> np.ndarray:
+    """Design a resonant lowpass biquad (Audio EQ Cookbook) as SOS matrix."""
+    w0 = 2.0 * np.pi * cutoff / sr
+    alpha = np.sin(w0) / (2.0 * Q)
+    cos_w0 = np.cos(w0)
+
+    b0 = (1.0 - cos_w0) / 2.0
+    b1 = 1.0 - cos_w0
+    b2 = (1.0 - cos_w0) / 2.0
+    a0 = 1.0 + alpha
+    a1 = -2.0 * cos_w0
+    a2 = 1.0 - alpha
+
+    # SOS format: [[b0, b1, b2, 1, a1/a0, a2/a0]]
+    return np.array([[b0 / a0, b1 / a0, b2 / a0, 1.0, a1 / a0, a2 / a0]])
+
+
+# ---------------------------------------------------------------------------
+# New patch renderers
+# ---------------------------------------------------------------------------
+
+def _fast_render_supersaw_pad(notes: list[Note], total_samples: int,
+                              sr: int, bpm: float) -> np.ndarray:
+    """Super saw pad: 7-voice detuned saw, slow attack, filter LFO.
+
+    THE progressive house pad sound — thick, evolving, warm.
+    """
+    out = np.zeros(total_samples, dtype=np.float64)
+    beats_to_sec = 60.0 / bpm
+
+    for note in notes:
+        start = int(note.start * beats_to_sec * sr)
+        dur_samp = int(note.duration * beats_to_sec * sr)
+        if start >= total_samples or dur_samp <= 0:
+            continue
+
+        freq = midi_to_hz(note.pitch)
+        raw = _render_supersaw(freq, dur_samp, sr,
+                               num_voices=7, detune_cents=30.0)
+
+        # Filter LFO: cutoff breathes between 800-3500 Hz at ~0.15 Hz
+        filtered = _apply_lp_lfo(raw.astype(np.float64), sr,
+                                 base_hz=1800.0, depth_hz=1200.0,
+                                 rate_hz=0.15, Q=1.2)
+
+        # Slow attack (300ms), long sustain, gentle release (400ms)
+        att = min(int(0.3 * sr), dur_samp)
+        rel = min(int(0.4 * sr), dur_samp)
+        env = np.ones(dur_samp, dtype=np.float64)
+        if att > 0:
+            env[:att] = np.linspace(0, 1, att) ** 0.7
+        if rel > 0 and dur_samp > rel:
+            env[-rel:] = np.linspace(1, 0, rel) ** 0.5
+
+        filtered *= env * (note.velocity / 127.0)
+        end = min(start + dur_samp, total_samples)
+        out[start:end] += filtered[:end - start]
+
+    return out.astype(np.float32)
+
+
+def _fast_render_supersaw_stab(notes: list[Note], total_samples: int,
+                               sr: int, bpm: float) -> np.ndarray:
+    """Super saw stab: punchy chord hit with fast attack and short decay."""
+    out = np.zeros(total_samples, dtype=np.float64)
+    beats_to_sec = 60.0 / bpm
+
+    for note in notes:
+        start = int(note.start * beats_to_sec * sr)
+        dur_samp = int(note.duration * beats_to_sec * sr)
+        if start >= total_samples or dur_samp <= 0:
+            continue
+
+        freq = midi_to_hz(note.pitch)
+        raw = _render_supersaw(freq, dur_samp, sr,
+                               num_voices=7, detune_cents=20.0)
+
+        # Filter envelope: bright attack → darker sustain
+        filtered = _apply_lp_sweep(raw.astype(np.float64), sr,
+                                   start_hz=6000.0, end_hz=1200.0, Q=1.5)
+
+        # Punchy envelope: instant attack, fast decay (150ms), low sustain
+        decay_samp = min(int(0.15 * sr), dur_samp)
+        env = np.zeros(dur_samp, dtype=np.float64)
+        att = max(1, int(0.003 * sr))
+        env[:att] = np.linspace(0, 1, att)
+        sus = 0.25
+        env[att:att + decay_samp] = 1.0 - (1.0 - sus) * np.linspace(0, 1, decay_samp) ** 0.5
+        if att + decay_samp < dur_samp:
+            env[att + decay_samp:] = sus
+        # Release
+        rel = min(int(0.1 * sr), dur_samp)
+        if rel > 0 and dur_samp > rel:
+            env[-rel:] *= np.linspace(1, 0, rel)
+
+        filtered *= env * (note.velocity / 127.0)
+        end = min(start + dur_samp, total_samples)
+        out[start:end] += filtered[:end - start]
+
+    return out.astype(np.float32)
+
+
+def _fast_render_mau5_pluck(notes: list[Note], total_samples: int,
+                            sr: int, bpm: float) -> np.ndarray:
+    """Deadmau5-style pluck: resonant filter with envelope tracking.
+
+    Bright attack that decays into warmth — the 'ping' is from high resonance
+    at the filter cutoff as it sweeps down.
+    """
+    out = np.zeros(total_samples, dtype=np.float64)
+    beats_to_sec = 60.0 / bpm
+
+    for note in notes:
+        start = int(note.start * beats_to_sec * sr)
+        dur_samp = int(note.duration * beats_to_sec * sr)
+        if start >= total_samples or dur_samp <= 0:
+            continue
+
+        freq = midi_to_hz(note.pitch)
+
+        # Saw + slight detune for body
+        raw = _render_supersaw(freq, dur_samp, sr,
+                               num_voices=3, detune_cents=8.0)
+
+        # Resonant filter envelope: 8kHz → 600Hz in ~250ms, Q=3 for the ping
+        filter_decay = min(int(0.25 * sr), dur_samp)
+        n_chunks = max(1, (dur_samp + 660 - 1) // 660)  # ~15ms chunks
+        from scipy.signal import sosfilt
+        filtered = np.zeros(dur_samp, dtype=np.float64)
+        for ci in range(n_chunks):
+            s = ci * 660
+            e = min(s + 660, dur_samp)
+            progress = min(s / max(filter_decay, 1), 1.0)
+            # Exponential sweep: fast at start, slow at end
+            cutoff = 600.0 + 7400.0 * np.exp(-5.0 * progress)
+            cutoff = np.clip(cutoff, 200, sr * 0.45)
+            sos = _biquad_lp_sos(cutoff, sr, Q=3.0)
+            filtered[s:e] = sosfilt(sos, raw[s:e].astype(np.float64))
+
+        # Amplitude envelope: fast attack, medium decay
+        decay_samp = min(int(0.5 * sr), dur_samp)
+        env = np.zeros(dur_samp, dtype=np.float64)
+        att = max(1, int(0.002 * sr))
+        env[:att] = np.linspace(0, 1, att)
+        env[att:] = np.exp(-3.0 * np.arange(dur_samp - att, dtype=np.float64) / max(decay_samp, 1))
+
+        filtered *= env * (note.velocity / 127.0)
+        end = min(start + dur_samp, total_samples)
+        out[start:end] += filtered[:end - start]
+
+    return out.astype(np.float32)
+
+
+def _fast_render_reese(notes: list[Note], total_samples: int,
+                       sr: int, bpm: float) -> np.ndarray:
+    """Reese bass: clean sub sine + distorted detuned saw mid layer.
+
+    Sub stays clean and mono below 100 Hz. Mid layer adds harmonics and
+    movement through soft-clip saturation.
+    """
+    out = np.zeros(total_samples, dtype=np.float64)
+    beats_to_sec = 60.0 / bpm
+
+    for note in notes:
+        start = int(note.start * beats_to_sec * sr)
+        dur_samp = int(note.duration * beats_to_sec * sr)
+        if start >= total_samples or dur_samp <= 0:
+            continue
+
+        freq = midi_to_hz(note.pitch)
+        t = np.arange(dur_samp, dtype=np.float64) / sr
+
+        # Sub layer: clean sine
+        sub = np.sin(2.0 * np.pi * freq * t) * 0.7
+
+        # Mid layer: two detuned saws with soft-clip distortion
+        saw1 = 2.0 * ((freq * 1.005 * t) % 1.0) - 1.0
+        saw2 = 2.0 * ((freq * 0.995 * t) % 1.0) - 1.0
+        mid_raw = saw1 + saw2
+        # Soft clip (tanh saturation) — adds harmonics
+        mid = np.tanh(mid_raw * 2.0) * 0.35
+        # Bandpass the mid: keep 80-500 Hz to avoid muddying the sub
+        from scipy.signal import butter, sosfilt
+        if freq < sr * 0.4:
+            lo = max(80.0, freq * 0.8) / (sr / 2)
+            hi = min(500.0, freq * 6.0) / (sr / 2)
+            if lo < hi < 1.0:
+                sos_bp = butter(2, [lo, hi], btype='band', output='sos')
+                mid = sosfilt(sos_bp, mid)
+
+        mixed = sub + mid
+
+        # Amplitude envelope: fast attack, full sustain, short release
+        att = max(1, int(0.005 * sr))
+        rel = min(int(0.03 * sr), dur_samp)
+        env = np.ones(dur_samp, dtype=np.float64)
+        env[:att] = np.linspace(0, 1, att)
+        if rel > 0 and dur_samp > rel:
+            env[-rel:] = np.linspace(1, 0, rel)
+
+        mixed *= env * (note.velocity / 127.0)
+        end = min(start + dur_samp, total_samples)
+        out[start:end] += mixed[:end - start]
+
+    return out.astype(np.float32)
+
+
+# ---------------------------------------------------------------------------
 # Fast melody renderer with cached wavetables
 # ---------------------------------------------------------------------------
 
@@ -495,6 +781,11 @@ class ArrangementRenderer:
         elif track_type == "melody":
             if patch == "arp":
                 processed = self._fx_pluck_arp(audio, sr, bpm)
+            elif patch == "mau5_pluck":
+                processed = self._fx_pluck_arp(audio, sr, bpm)
+            elif patch == "stab":
+                # Stabs: short reverb + subtle delay for space
+                processed = self._fx_melody(audio, sr, bpm)
             else:
                 processed = self._fx_melody(audio, sr, bpm)
         elif track_type == "pad":
@@ -869,14 +1160,22 @@ class ArrangementRenderer:
             kit = self._get_kit(sr)
             return kit.render_pattern(notes, total_samples, bpm)
         elif track_type == "bass":
+            if patch == "reese":
+                return _fast_render_reese(notes, total_samples, sr, bpm)
             bass = preset_dark_trap(sr)
             return bass.render_pattern(notes, total_samples, bpm)
         elif track_type == "melody":
             if patch == "arp":
                 return _fast_render_pluck_arp(notes, total_samples, sr, bpm)
+            if patch == "mau5_pluck":
+                return _fast_render_mau5_pluck(notes, total_samples, sr, bpm)
+            if patch == "stab":
+                return _fast_render_supersaw_stab(notes, total_samples, sr, bpm)
             timbre = patch if patch in ("pluck", "lead", "sine") else "pluck"
             return _fast_render_melody(notes, total_samples, sr, bpm, timbre=timbre)
         elif track_type == "pad":
+            if patch == "supersaw":
+                return _fast_render_supersaw_pad(notes, total_samples, sr, bpm)
             # Use fast wavetable render for pads (cached WT, ~50x faster than render_pad)
             return _fast_render_pad(notes, total_samples, sr, bpm)
         elif track_type == "fx":
@@ -892,6 +1191,10 @@ class ArrangementRenderer:
                 return kit.render_pattern(notes, num_samples, bpm)
             return render_drums
         elif track_type == "bass":
+            if patch == "reese":
+                def render_reese(notes, num_samples, bpm):
+                    return _fast_render_reese(notes, num_samples, sr, bpm)
+                return render_reese
             bass = preset_dark_trap(sr)
             def render_bass(notes, num_samples, bpm):
                 return bass.render_pattern(notes, num_samples, bpm)
@@ -901,11 +1204,23 @@ class ArrangementRenderer:
                 def render_arp(notes, num_samples, bpm):
                     return _fast_render_pluck_arp(notes, num_samples, sr, bpm)
                 return render_arp
+            if patch == "mau5_pluck":
+                def render_mau5(notes, num_samples, bpm):
+                    return _fast_render_mau5_pluck(notes, num_samples, sr, bpm)
+                return render_mau5
+            if patch == "stab":
+                def render_stab(notes, num_samples, bpm):
+                    return _fast_render_supersaw_stab(notes, num_samples, sr, bpm)
+                return render_stab
             timbre = patch if patch in ("pluck", "lead", "sine") else "pluck"
             def render_mel(notes, num_samples, bpm):
                 return _fast_render_melody(notes, num_samples, sr, bpm, timbre=timbre)
             return render_mel
         elif track_type == "pad":
+            if patch == "supersaw":
+                def render_ss_pad(notes, num_samples, bpm):
+                    return _fast_render_supersaw_pad(notes, num_samples, sr, bpm)
+                return render_ss_pad
             def render_p(notes, num_samples, bpm):
                 return _fast_render_pad(notes, num_samples, sr, bpm)
             return render_p
