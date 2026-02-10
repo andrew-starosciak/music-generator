@@ -388,8 +388,14 @@ def generate_pattern(
     bars: int,
     bpm: float,
     bpb: int = 4,
+    global_seed: int | None = None,
 ) -> list[Note]:
-    """Dispatch to the right generator, injecting bars/bpb/bpm from section context."""
+    """Dispatch to the right generator, injecting bars/bpb/bpm from section context.
+
+    If *global_seed* is provided, it is combined with any per-pattern seed so
+    that changing the global seed produces different patterns while preserving
+    per-pattern variation.
+    """
     name = algo.generator
     if name not in GENERATORS:
         raise ValueError(f"Unknown generator: {name}")
@@ -406,5 +412,12 @@ def generate_pattern(
 
     if name in _BPM_GENERATORS:
         params["bpm"] = bpm
+
+    # Combine global seed with pattern seed
+    if global_seed is not None:
+        if "seed" in params:
+            params["seed"] = (int(params["seed"]) + global_seed) % 10000
+        else:
+            params["seed"] = global_seed
 
     return fn(**params)

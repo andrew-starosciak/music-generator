@@ -579,7 +579,8 @@ class ArrangementRenderer:
             if solo_tracks and track_id not in solo_tracks:
                 continue
 
-            notes = generate_pattern(algo, section.bars, bpm, bpb)
+            notes = generate_pattern(algo, section.bars, bpm, bpb,
+                                        global_seed=g.seed)
             if not notes:
                 continue
 
@@ -682,7 +683,8 @@ class ArrangementRenderer:
             for track_id, algo in rs.patterns.items():
                 if track_id not in track_section_patterns:
                     track_section_patterns[track_id] = {}
-                notes = generate_pattern(algo, rs.bars, bpm, bpb)
+                notes = generate_pattern(algo, rs.bars, bpm, bpb,
+                                            global_seed=g.seed)
                 track_section_patterns[track_id][rs.id] = notes
 
         # Render raw track audio

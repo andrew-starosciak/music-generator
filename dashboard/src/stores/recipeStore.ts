@@ -169,9 +169,36 @@ export const useRecipeStore = create<RecipeState>((set, get) => ({
   renderScope: null,
 
   setGlobal: (key, value) =>
-    set((s) => ({
-      recipe: { ...s.recipe, globals: { ...s.recipe.globals, [key]: value } },
-    })),
+    set((s) => {
+      const oldGlobals = s.recipe.globals;
+      const newGlobals = { ...oldGlobals, [key]: value };
+
+      // When root_note changes, transpose all pattern "root" params by the delta
+      if (key === "root_note") {
+        const delta = (value as number) - oldGlobals.root_note;
+        if (delta !== 0) {
+          return {
+            recipe: {
+              ...s.recipe,
+              globals: newGlobals,
+              sections: s.recipe.sections.map((sec) => ({
+                ...sec,
+                patterns: Object.fromEntries(
+                  Object.entries(sec.patterns).map(([tid, pat]) => {
+                    if (typeof pat.params.root === "number") {
+                      return [tid, { ...pat, params: { ...pat.params, root: pat.params.root + delta } }];
+                    }
+                    return [tid, pat];
+                  }),
+                ),
+              })),
+            },
+          };
+        }
+      }
+
+      return { recipe: { ...s.recipe, globals: newGlobals } };
+    }),
 
   addSection: (section) =>
     set((s) => ({
