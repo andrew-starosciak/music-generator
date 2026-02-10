@@ -233,6 +233,111 @@ def _minimal_melody(bars: int, bpb: int, root: int = 65, seed: int = 42, **_: An
     return notes
 
 
+def _clap_2_4(bars: int, bpb: int, **_: Any) -> list[Note]:
+    """Hand clap on beats 2 and 4 — classic house/progressive."""
+    return [
+        Note(pitch=39, velocity=95 + (beat % 2) * 10,
+             start=bar * bpb + beat, duration=0.25)
+        for bar in range(bars) for beat in (1, 3)
+    ]
+
+
+def _ride_8th(bars: int, bpb: int, seed: int = 42, **_: Any) -> list[Note]:
+    """Ride cymbal on 8th notes with velocity groove and occasional bells."""
+    import numpy as _np
+    rng = _np.random.RandomState(seed)
+    notes = []
+    for bar in range(bars):
+        for step in range(bpb * 2):
+            beat = bar * bpb + step * 0.5
+            # Accent downbeats, ghost offbeats
+            if step % 2 == 0:
+                vel = 80 + rng.randint(0, 15)
+            else:
+                vel = 55 + rng.randint(0, 10)
+            # Occasional ride bell for variation (pitch 53)
+            if step == 0 and bar % 4 == 0:
+                notes.append(Note(pitch=53, velocity=90, start=beat, duration=0.5))
+            else:
+                notes.append(Note(pitch=51, velocity=vel, start=beat, duration=0.25))
+    return notes
+
+
+def _pluck_arp(bars: int, bpb: int, root: int = 53, seed: int = 42, **_: Any) -> list[Note]:
+    """16th-note pluck arpeggio cycling through chord tones of the progression.
+
+    Same chords as pad_progression (i -> bVI -> bIII -> bVII), arpeggiated
+    in 16ths with velocity groove and occasional ghost note skips.
+    """
+    import numpy as _np
+    rng = _np.random.RandomState(seed)
+    # 4-note voicings for arp cycling
+    chords = [
+        [root, root + 3, root + 7, root + 12],          # i minor + oct
+        [root - 4, root, root + 3, root + 8],            # bVI major + oct
+        [root + 3, root + 7, root + 10, root + 15],      # bIII major + oct
+        [root - 2, root + 2, root + 5, root + 10],       # bVII major + oct
+    ]
+    notes = []
+    reps = max(1, bars // 4)
+    for rep in range(reps):
+        for ci, chord in enumerate(chords):
+            bar_idx = rep * 4 + ci
+            if bar_idx >= bars:
+                break
+            for step in range(bpb * 4):  # 16th notes
+                beat = bar_idx * bpb + step / 4.0
+                pitch = chord[step % len(chord)]
+                # Velocity groove: accent on beat, softer on offbeats
+                if step % 4 == 0:
+                    vel = 85 + rng.randint(0, 10)
+                elif step % 2 == 0:
+                    vel = 65 + rng.randint(0, 10)
+                else:
+                    vel = 45 + rng.randint(0, 15)
+                    # Skip some ghost notes for breathing room
+                    if rng.random() > 0.65:
+                        continue
+                notes.append(Note(pitch=pitch, velocity=vel, start=beat, duration=0.2))
+    return notes
+
+
+def _noise_riser(bars: int, bpb: int, **_: Any) -> list[Note]:
+    """Single note spanning the section — renderer produces filtered noise sweep."""
+    return [Note(pitch=0, velocity=100, start=0, duration=float(bars * bpb))]
+
+
+def _evolving_melody(bars: int, bpb: int, root: int = 65, seed: int = 42, **_: Any) -> list[Note]:
+    """Melody that subtly evolves each 4-bar repeat — Deadmau5-style hypnotic variation."""
+    import numpy as _np
+    rng = _np.random.RandomState(seed)
+    # Base descending minor motif (same as minimal_melody)
+    base_motif = [
+        (root, 0.0, 1.5),
+        (root - 2, 4.0, 1.5),
+        (root - 4, 10.0, 2.0),
+        (root - 5, 14.0, 2.0),
+    ]
+    notes = []
+    reps = max(1, bars // 4)
+    for rep in range(reps):
+        base = rep * 4 * bpb
+        for pitch, start, dur in base_motif:
+            # Subtle pitch variation: occasionally shift by -2, -1, 0, +1, +2
+            p = pitch + rng.choice([-2, -1, 0, 0, 0, 0, 1, 2])
+            # Slight timing humanization
+            t = start + rng.uniform(-0.08, 0.08)
+            d = dur + rng.uniform(-0.15, 0.15)
+            vel = 70 + rng.randint(-5, 10)
+            notes.append(Note(pitch=p, velocity=vel, start=base + max(0, t), duration=max(0.5, d)))
+        # Add occasional passing tones in later reps
+        if rep > 0 and rng.random() > 0.5:
+            extra_beat = base + rng.choice([2.0, 6.0, 8.0, 12.0])
+            extra_pitch = root + rng.choice([-7, -5, -3, 0, 2, 3])
+            notes.append(Note(pitch=extra_pitch, velocity=55, start=extra_beat, duration=1.0))
+    return notes
+
+
 GENERATORS: dict[str, Any] = {
     # Trap
     "trap_kick": trap_patterns.trap_kick,
@@ -255,6 +360,12 @@ GENERATORS: dict[str, Any] = {
     "sub_bass_drop": _sub_bass_drop,
     "pad_progression": _pad_progression,
     "minimal_melody": _minimal_melody,
+    # Deadmau5-style extended
+    "clap_2_4": _clap_2_4,
+    "ride_8th": _ride_8th,
+    "pluck_arp": _pluck_arp,
+    "noise_riser": _noise_riser,
+    "evolving_melody": _evolving_melody,
     # Utility
     "silence": _silence,
 }
@@ -266,6 +377,7 @@ _BPB_GENERATORS = {
     "four_on_floor", "hihat_8th", "hihat_16th", "hihat_building",
     "sub_bass_sustained", "sub_bass_progression", "sub_bass_drop",
     "pad_progression", "minimal_melody",
+    "clap_2_4", "ride_8th", "pluck_arp", "noise_riser", "evolving_melody",
 }
 # Generators that accept bpm as a keyword argument
 _BPM_GENERATORS = {"hihat_trap", "hihat_dark_trap", "dark_trap_melody", "saint_jhn_melody", "dark_chords", "dark_arp"}

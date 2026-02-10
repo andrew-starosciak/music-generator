@@ -25,7 +25,7 @@ from engine.effects.chain import EffectsChain, master_chain
 from engine.effects.spatial import Chorus, PlateReverb, StereoDelay, StereoWidener
 from engine.mixing.mixer import mono_below
 from engine.synthesis.drums import create_heavy_kit, create_sample_kit
-from engine.synthesis.oscillators import midi_to_hz, render_fm
+from engine.synthesis.oscillators import midi_to_hz, render_fm, render_sine
 from engine.synthesis.trap808 import preset_dark_trap
 from engine.synthesis.wavetable import WavetableOscillator, wt_basic, wt_warm
 
@@ -183,6 +183,54 @@ def _fast_render_lead(freq: float, num_samples: int, sr: int,
     return (audio * env).astype(np.float32)
 
 
+def _fast_render_pad_note(freq: float, num_samples: int, sr: int) -> np.ndarray:
+    """Render a warm pad note using cached wavetables — slow attack, long sustain."""
+    _, wt_w = _get_cached_wt()
+
+    # Warm wavetable at low position for mellow tone
+    osc1 = WavetableOscillator(wt_w, sample_rate=sr)
+    audio1 = osc1.render(freq, num_samples, position=np.float32(0.15))
+
+    # Second layer: slight detune for width
+    osc2 = WavetableOscillator(wt_w, sample_rate=sr)
+    detune = 2.0 ** (7.0 / 1200.0)  # 7 cents
+    audio2 = osc2.render(freq * detune, num_samples, position=np.float32(0.1))
+
+    mixed = audio1 * 0.55 + audio2 * 0.45
+
+    # Slow attack (100ms), long sustain, gentle release (200ms)
+    att = min(int(0.1 * sr), num_samples)
+    rel = min(int(0.2 * sr), num_samples)
+    env = np.ones(num_samples, dtype=np.float32)
+    if att > 0:
+        env[:att] = np.linspace(0, 1, att, dtype=np.float32) ** 0.5
+    if rel > 0 and num_samples > rel:
+        env[-rel:] = np.linspace(1, 0, rel, dtype=np.float32) ** 0.5
+
+    return (mixed * env).astype(np.float32)
+
+
+def _fast_render_pad(notes: list[Note], total_samples: int, sr: int,
+                     bpm: float) -> np.ndarray:
+    """Render pad notes using cached wavetables — much faster than render_pad."""
+    _get_cached_wt()
+    out = np.zeros(total_samples, dtype=np.float64)
+    beats_to_sec = 60.0 / bpm
+
+    for note in notes:
+        start = int(note.start * beats_to_sec * sr)
+        dur_samp = int(note.duration * beats_to_sec * sr)
+        if start >= total_samples or dur_samp <= 0:
+            continue
+        freq = midi_to_hz(note.pitch)
+        tone = _fast_render_pad_note(freq, dur_samp, sr).astype(np.float64)
+        tone *= note.velocity / 127.0
+        end = min(start + dur_samp, total_samples)
+        out[start:end] += tone[:end - start]
+
+    return out.astype(np.float32)
+
+
 def _fast_render_melody(notes: list[Note], total_samples: int, sr: int,
                         bpm: float, timbre: str = "pluck") -> np.ndarray:
     """Like render_melody but with cached wavetables — 10-50x faster."""
@@ -243,6 +291,80 @@ def _apply_pan(audio: np.ndarray, pan: float) -> np.ndarray:
     stereo[0] = audio * left_gain
     stereo[1] = audio * right_gain
     return stereo
+
+
+# ---------------------------------------------------------------------------
+# Noise / FX synthesis
+# ---------------------------------------------------------------------------
+
+def _render_noise_sweep(notes: list[Note], total_samples: int, sr: int,
+                        bpm: float) -> np.ndarray:
+    """Render filtered white noise sweep — used for risers and atmosphere.
+
+    Each note defines a sweep region. Filter sweeps from ~200 Hz to ~8000 Hz
+    over the note duration with amplitude fade-in.
+    """
+    from scipy.signal import butter, sosfilt
+
+    out = np.zeros(total_samples, dtype=np.float64)
+    beats_to_sec = 60.0 / bpm
+    rng = np.random.RandomState(0)
+
+    for note in notes:
+        start = int(note.start * beats_to_sec * sr)
+        dur_samp = int(note.duration * beats_to_sec * sr)
+        if start >= total_samples or dur_samp <= 0:
+            continue
+        end = min(start + dur_samp, total_samples)
+        n = end - start
+
+        # White noise
+        noise = rng.randn(n).astype(np.float64) * 0.3
+
+        # Divide into chunks and apply progressively opening LP filter
+        chunk_size = max(sr // 4, 1024)  # ~250ms chunks
+        n_chunks = (n + chunk_size - 1) // chunk_size
+
+        for ci in range(n_chunks):
+            cs = ci * chunk_size
+            ce = min(cs + chunk_size, n)
+            progress = ci / max(n_chunks - 1, 1)
+            # Sweep cutoff from 200 Hz -> 8000 Hz
+            cutoff = 200.0 + 7800.0 * progress ** 2
+            cutoff = min(cutoff, sr * 0.45)
+            sos = butter(2, cutoff / (sr / 2), btype='low', output='sos')
+            noise[cs:ce] = sosfilt(sos, noise[cs:ce])
+
+        # Amplitude envelope: fade in over full duration
+        env = np.linspace(0, 1, n, dtype=np.float64) ** 1.5
+        noise *= env * (note.velocity / 127.0)
+
+        out[start:end] += noise[:end - start]
+
+    return out.astype(np.float32)
+
+
+def _fast_render_pluck_arp(notes: list[Note], total_samples: int, sr: int,
+                           bpm: float) -> np.ndarray:
+    """Render pluck arp notes — shorter decay, brighter attack for arp context."""
+    _get_cached_wt()
+    out = np.zeros(total_samples, dtype=np.float64)
+    beats_to_sec = 60.0 / bpm
+
+    for note in notes:
+        start = int(note.start * beats_to_sec * sr)
+        dur_samp = min(int(0.15 * sr), int(note.duration * beats_to_sec * sr))  # short decay
+        if start >= total_samples or dur_samp <= 0:
+            continue
+
+        freq = midi_to_hz(note.pitch)
+        tone = _fast_render_pluck(freq, dur_samp, sr,
+                                  brightness=0.6, decay_ms=150.0).astype(np.float64)
+        tone *= note.velocity / 127.0
+        end = min(start + dur_samp, total_samples)
+        out[start:end] += tone[:end - start]
+
+    return out.astype(np.float32)
 
 
 class ArrangementRenderer:
@@ -331,8 +453,35 @@ class ArrangementRenderer:
         stereo = widener.process(stereo.astype(np.float32))
         return stereo
 
+    def _fx_pluck_arp(self, audio: np.ndarray, sr: int, bpm: float) -> np.ndarray:
+        """Pluck arp: bright reverb + ping-pong delay — signature Deadmau5 sound."""
+        reverb = PlateReverb(sr, decay=1.5, damping=0.35, pre_delay_ms=10.0,
+                             mix=0.30, room_size=0.8)
+        wet = reverb.process_stereo(audio)
+
+        delay = StereoDelay.from_bpm(sr, bpm, division_l="1/8", division_r="3/16",
+                                     feedback=0.4, filter_cutoff=5000.0, mix=0.25,
+                                     ping_pong=True)
+        mono = audio if audio.ndim == 1 else np.mean(audio, axis=0)
+        delayed = delay.process(mono.astype(np.float32))
+
+        n = min(wet.shape[1], delayed.shape[1])
+        out = np.zeros((2, max(wet.shape[1], delayed.shape[1])), dtype=np.float64)
+        out[:, :wet.shape[1]] += wet.astype(np.float64)
+        out[:, :delayed.shape[1]] += delayed.astype(np.float64) * 0.6
+        return out.astype(np.float32)
+
+    def _fx_noise(self, audio: np.ndarray, sr: int) -> np.ndarray:
+        """Noise/FX: wide stereo reverb for atmosphere."""
+        reverb = PlateReverb(sr, decay=2.0, damping=0.3, pre_delay_ms=20.0,
+                             mix=0.5, room_size=1.0)
+        widener = StereoWidener(sr, width=1.6, haas_delay_ms=0.5)
+        stereo = reverb.process_stereo(audio)
+        return widener.process(stereo.astype(np.float32))
+
     def _apply_track_fx(self, audio: np.ndarray, track_type: str, sr: int,
-                        bpm: float, pan: float, fast: bool = False) -> np.ndarray:
+                        bpm: float, pan: float, fast: bool = False,
+                        patch: str = "") -> np.ndarray:
         """Apply per-track effects and panning. Returns stereo (2, N)."""
         if fast:
             # Minimal processing for fast preview — just pan to stereo
@@ -344,9 +493,14 @@ class ArrangementRenderer:
         elif track_type == "bass":
             processed = self._fx_bass(audio, sr)
         elif track_type == "melody":
-            processed = self._fx_melody(audio, sr, bpm)
+            if patch == "arp":
+                processed = self._fx_pluck_arp(audio, sr, bpm)
+            else:
+                processed = self._fx_melody(audio, sr, bpm)
         elif track_type == "pad":
             processed = self._fx_pad(audio, sr)
+        elif track_type == "fx":
+            processed = self._fx_noise(audio, sr)
         else:
             processed = audio
 
@@ -448,16 +602,17 @@ class ArrangementRenderer:
             gain = 10 ** (track.gain_db / 20.0)
             audio = audio * gain
 
-            # Sidechain compress bass against kick
-            if track.type == "bass" and np.max(np.abs(kick_audio)) > 0.01:
+            # Sidechain compress bass, pad, melody against kick (Deadmau5 pumping)
+            if track.type in ("bass", "pad", "melody") and np.max(np.abs(kick_audio)) > 0.01:
+                sc_ratio = 8.0 if track.type == "bass" else 4.0
                 audio = _sidechain_compress(audio, kick_audio,
-                                            threshold=0.25, ratio=6.0,
+                                            threshold=0.20, ratio=sc_ratio,
                                             attack_samples=int(sr * 0.001),
-                                            release_samples=int(sr * 0.08))
+                                            release_samples=int(sr * 0.10))
 
             # Apply per-track FX + pan (fast mode: just panning, no spatial)
             stereo = self._apply_track_fx(audio, track.type, sr, bpm,
-                                          track.pan, fast=True)
+                                          track.pan, fast=True, patch=track.patch)
 
             # Ensure correct length
             n = min(stereo.shape[1] if stereo.ndim == 2 else len(stereo), total_samples)
@@ -571,16 +726,17 @@ class ArrangementRenderer:
             gain = 10 ** (track.gain_db / 20.0)
             audio = audio * gain
 
-            # Sidechain bass against kick
-            if track.type == "bass" and np.max(np.abs(kick_audio)) > 0.01:
+            # Sidechain compress bass, pad, melody against kick (heavy Deadmau5 pump)
+            if track.type in ("bass", "pad", "melody") and np.max(np.abs(kick_audio)) > 0.01:
+                sc_ratio = 8.0 if track.type == "bass" else 4.0
                 audio = _sidechain_compress(audio, kick_audio,
-                                            threshold=0.25, ratio=6.0,
+                                            threshold=0.20, ratio=sc_ratio,
                                             attack_samples=int(sr * 0.001),
-                                            release_samples=int(sr * 0.08))
+                                            release_samples=int(sr * 0.10))
 
             # Full effects processing (spatial, reverb, delay, etc.)
             stereo = self._apply_track_fx(audio, track.type, sr, bpm,
-                                          track.pan, fast=False)
+                                          track.pan, fast=False, patch=track.patch)
 
             n = min(stereo.shape[1] if stereo.ndim == 2 else len(stereo), total_samples)
             if stereo.ndim == 2:
@@ -652,13 +808,15 @@ class ArrangementRenderer:
             bass = preset_dark_trap(sr)
             return bass.render_pattern(notes, total_samples, bpm)
         elif track_type == "melody":
+            if patch == "arp":
+                return _fast_render_pluck_arp(notes, total_samples, sr, bpm)
             timbre = patch if patch in ("pluck", "lead", "sine") else "pluck"
             return _fast_render_melody(notes, total_samples, sr, bpm, timbre=timbre)
         elif track_type == "pad":
-            if fast:
-                return _fast_render_melody(notes, total_samples, sr, bpm, timbre="sine")
-            else:
-                return render_pad(notes, total_samples, sr, bpm)
+            # Use fast wavetable render for pads (cached WT, ~50x faster than render_pad)
+            return _fast_render_pad(notes, total_samples, sr, bpm)
+        elif track_type == "fx":
+            return _render_noise_sweep(notes, total_samples, sr, bpm)
         return None
 
     def _make_section_render_fn(self, track_type: str, patch: str,
@@ -675,19 +833,22 @@ class ArrangementRenderer:
                 return bass.render_pattern(notes, num_samples, bpm)
             return render_bass
         elif track_type == "melody":
+            if patch == "arp":
+                def render_arp(notes, num_samples, bpm):
+                    return _fast_render_pluck_arp(notes, num_samples, sr, bpm)
+                return render_arp
             timbre = patch if patch in ("pluck", "lead", "sine") else "pluck"
             def render_mel(notes, num_samples, bpm):
                 return _fast_render_melody(notes, num_samples, sr, bpm, timbre=timbre)
             return render_mel
         elif track_type == "pad":
-            if full_mode:
-                def render_p(notes, num_samples, bpm):
-                    return render_pad(notes, num_samples, sr, bpm)
-                return render_p
-            else:
-                def render_p_fast(notes, num_samples, bpm):
-                    return _fast_render_melody(notes, num_samples, sr, bpm, timbre="sine")
-                return render_p_fast
+            def render_p(notes, num_samples, bpm):
+                return _fast_render_pad(notes, num_samples, sr, bpm)
+            return render_p
+        elif track_type == "fx":
+            def render_fx(notes, num_samples, bpm):
+                return _render_noise_sweep(notes, num_samples, sr, bpm)
+            return render_fx
         def render_silence(notes, num_samples, bpm):
             return np.zeros(num_samples, dtype=np.float32)
         return render_silence
