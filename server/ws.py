@@ -87,6 +87,8 @@ class DashboardWebSocket:
             elif msg_type == "session.list":
                 sessions = self.sessions.list_sessions()
                 await self._send(SessionListResult(sessions=sessions))
+            elif msg_type == "recipe.render_pattern":
+                await self._handle_recipe_render(msg, scope="pattern")
             elif msg_type == "recipe.render_section":
                 await self._handle_recipe_render(msg, scope="section")
             elif msg_type == "recipe.render_full":
@@ -136,7 +138,10 @@ class DashboardWebSocket:
         try:
             recipe = Recipe.model_validate(msg["recipe"])
             await self._send(RecipeRenderStarted(render_id="pending", scope=scope))
-            if scope == "section":
+            if scope == "pattern":
+                result = await self.arrangement_renderer.render_pattern_preview(
+                    recipe, msg["section_id"], msg["track_id"])
+            elif scope == "section":
                 result = await self.arrangement_renderer.render_section(recipe, msg["section_id"])
             else:
                 result = await self.arrangement_renderer.render_full(recipe)

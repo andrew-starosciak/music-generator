@@ -35,6 +35,13 @@ export interface SessionListMsg {
 }
 
 // Recipe messages (Client -> Server)
+export interface RecipeRenderPatternMsg {
+  type: "recipe.render_pattern";
+  recipe: Record<string, unknown>;
+  section_id: string;
+  track_id: string;
+}
+
 export interface RecipeRenderSectionMsg {
   type: "recipe.render_section";
   recipe: Record<string, unknown>;
@@ -69,6 +76,7 @@ export type ClientMessage =
   | SessionSaveMsg
   | SessionLoadMsg
   | SessionListMsg
+  | RecipeRenderPatternMsg
   | RecipeRenderSectionMsg
   | RecipeRenderFullMsg
   | RecipeSaveMsg

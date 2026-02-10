@@ -79,6 +79,7 @@ interface RecipeState {
   selectTrack: (id: string | null) => void;
   selectCell: (sectionId: string, trackId: string) => void;
 
+  renderPattern: (sectionId: string, trackId: string) => void;
   renderSection: (sectionId: string) => void;
   renderFull: () => void;
   onRenderStarted: (scope: string) => void;
@@ -291,6 +292,16 @@ export const useRecipeStore = create<RecipeState>((set, get) => ({
   selectTrack: (id) => set({ selectedTrackId: id, selectedSectionId: null }),
   selectCell: (sectionId, trackId) =>
     set({ selectedSectionId: sectionId, selectedTrackId: trackId }),
+
+  renderPattern: (sectionId, trackId) => {
+    const { recipe } = get();
+    useWsStore.getState().send({
+      type: "recipe.render_pattern",
+      recipe: recipe as unknown as Record<string, unknown>,
+      section_id: sectionId,
+      track_id: trackId,
+    });
+  },
 
   renderSection: (sectionId) => {
     const { recipe } = get();

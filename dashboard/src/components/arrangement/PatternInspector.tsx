@@ -131,6 +131,8 @@ export default function PatternInspector() {
   const recipe = useRecipeStore((s) => s.recipe);
   const setPattern = useRecipeStore((s) => s.setPattern);
   const clearPattern = useRecipeStore((s) => s.clearPattern);
+  const renderPattern = useRecipeStore((s) => s.renderPattern);
+  const rendering = useRecipeStore((s) => s.rendering);
 
   if (!selectedSectionId || !selectedTrackId) return null;
 
@@ -178,6 +180,26 @@ export default function PatternInspector() {
           choices={generators}
           onChange={handleGeneratorChange}
         />
+        {pattern && currentGen !== "silence" && (
+          <button
+            style={{
+              background: rendering ? "var(--knob-track)" : "var(--accent-teal)",
+              border: "none",
+              borderRadius: 4,
+              color: "#000",
+              padding: "4px 10px",
+              fontSize: "0.65rem",
+              fontWeight: 600,
+              cursor: rendering ? "not-allowed" : "pointer",
+              alignSelf: "flex-end",
+              marginBottom: 2,
+            }}
+            disabled={rendering}
+            onClick={() => renderPattern(selectedSectionId, selectedTrackId)}
+          >
+            {rendering ? "..." : "Preview"}
+          </button>
+        )}
         {paramDefs.map((p) => {
           const val = pattern?.params[p.key] ?? p.default;
           if (p.type === "choice") {

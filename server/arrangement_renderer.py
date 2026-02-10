@@ -545,6 +545,68 @@ class ArrangementRenderer:
             self._pool, self._render_full_sync, recipe
         )
 
+    async def render_pattern_preview(self, recipe: Recipe, section_id: str,
+                                     track_id: str) -> RenderResult:
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(
+            self._pool, self._render_pattern_sync, recipe, section_id, track_id
+        )
+
+    # -- Single pattern preview (instant, no effects) --------------------------
+
+    def _render_pattern_sync(self, recipe: Recipe, section_id: str,
+                             track_id: str) -> RenderResult:
+        render_id = uuid.uuid4().hex[:12]
+        g = recipe.globals
+        sr = g.sample_rate
+        bpm = g.bpm
+        bpb = 4
+
+        section = next((s for s in recipe.sections if s.id == section_id), None)
+        if section is None:
+            raise ValueError(f"Section not found: {section_id}")
+
+        track = next((t for t in recipe.tracks if t.id == track_id), None)
+        if track is None:
+            raise ValueError(f"Track not found: {track_id}")
+
+        algo = section.patterns.get(track_id)
+        if algo is None:
+            raise ValueError(f"No pattern for track {track_id} in section {section_id}")
+
+        # Render at most 4 bars for a quick preview
+        preview_bars = min(section.bars, 4)
+        total_beats = preview_bars * bpb
+        total_samples = int(total_beats * 60.0 / bpm * sr)
+
+        notes = generate_pattern(algo, preview_bars, bpm, bpb, global_seed=g.seed)
+        if not notes:
+            # Render silence
+            audio = np.zeros(total_samples, dtype=np.float32)
+        else:
+            audio = self._render_track_audio(track.type, track.patch, notes,
+                                             total_samples, sr, bpm, fast=True)
+            if audio is None:
+                audio = np.zeros(total_samples, dtype=np.float32)
+
+        # Apply gain only, no effects
+        gain = 10 ** (track.gain_db / 20.0)
+        audio = audio * gain
+
+        # Normalize
+        peak = np.max(np.abs(audio))
+        if peak > 0:
+            audio = audio * (0.9 / peak)
+
+        # Write mono WAV
+        file_name = f"recipe_{render_id}.wav"
+        file_path = OUTPUT_DIR / file_name
+        sf.write(str(file_path), audio.astype(np.float32), sr)
+
+        duration_sec = total_samples / sr
+        peak_db = float(20 * np.log10(np.max(np.abs(audio)) + 1e-10))
+        return RenderResult(render_id, file_path, duration_sec, peak_db)
+
     # -- Section render (fast preview with effects) ----------------------------
 
     def _render_section_sync(self, recipe: Recipe, section_id: str) -> RenderResult:
