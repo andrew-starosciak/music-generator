@@ -1,6 +1,11 @@
 import { create } from "zustand";
 import { useWsStore } from "./wsStore";
 
+export const CHORD_GENERATORS = new Set([
+  "pad_progression", "pluck_arp", "chord_stab", "prog_lead",
+  "octave_bass", "sustained_lead", "call_response",
+]);
+
 // --- Recipe Types ---
 
 export interface PatternAlgorithm {
@@ -95,6 +100,8 @@ interface RecipeState {
   listRecipes: () => void;
   onRecipeSaved: (name: string) => void;
   onRecipeList: (recipes: string[]) => void;
+
+  applyProgressionToAll: (progression: string) => void;
 
   // Local import/export
   exportRecipe: () => void;
@@ -352,6 +359,24 @@ export const useRecipeStore = create<RecipeState>((set, get) => ({
   },
 
   onRecipeList: (recipes) => set({ savedRecipes: recipes }),
+
+  applyProgressionToAll: (progression) =>
+    set((s) => ({
+      recipe: {
+        ...s.recipe,
+        sections: s.recipe.sections.map((sec) => ({
+          ...sec,
+          patterns: Object.fromEntries(
+            Object.entries(sec.patterns).map(([tid, pat]) => {
+              if (CHORD_GENERATORS.has(pat.generator)) {
+                return [tid, { ...pat, params: { ...pat.params, progression } }];
+              }
+              return [tid, pat];
+            }),
+          ),
+        })),
+      },
+    })),
 
   // Local file export
   exportRecipe: () => {

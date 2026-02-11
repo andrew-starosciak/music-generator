@@ -26,7 +26,7 @@ from engine.effects.spatial import Chorus, PlateReverb, StereoDelay, StereoWiden
 from engine.mixing.mixer import mono_below
 from engine.synthesis.drums import create_heavy_kit, create_sample_kit
 from engine.synthesis.oscillators import midi_to_hz, render_fm, render_sine
-from engine.synthesis.patches import render_growl, render_wobble
+from engine.synthesis.patches import render_growl, render_screech, render_talking_bass, render_wobble
 from engine.synthesis.trap808 import preset_dark_trap, preset_sub_heavy
 from engine.synthesis.wavetable import WavetableOscillator, wt_basic, wt_warm
 
@@ -505,6 +505,90 @@ def _fast_render_growl(notes: list[Note], total_samples: int,
         growl = render_growl(freq, dur_samp, sr).astype(np.float64) * 0.45
 
         mixed = sub + growl
+
+        # Velocity envelope
+        att = max(1, int(0.005 * sr))
+        rel = min(int(0.03 * sr), dur_samp)
+        env = np.ones(dur_samp, dtype=np.float64)
+        env[:att] = np.linspace(0, 1, att)
+        if rel > 0 and dur_samp > rel:
+            env[-rel:] = np.linspace(1, 0, rel)
+
+        mixed *= env * (note.velocity / 127.0)
+        end = min(start + dur_samp, total_samples)
+        out[start:end] += mixed[:end - start]
+
+    return out.astype(np.float32)
+
+
+def _fast_render_screech(notes: list[Note], total_samples: int,
+                         sr: int, bpm: float) -> np.ndarray:
+    """Screech bass: clean sub sine + FM screech mid layer.
+
+    Sub layer gives deep weight, screech layer provides aggressive
+    FM-synthesis character on top.
+    """
+    out = np.zeros(total_samples, dtype=np.float64)
+    beats_to_sec = 60.0 / bpm
+
+    for note in notes:
+        start = int(note.start * beats_to_sec * sr)
+        dur_samp = int(note.duration * beats_to_sec * sr)
+        if start >= total_samples or dur_samp <= 0:
+            continue
+
+        freq = midi_to_hz(note.pitch)
+        t = np.arange(dur_samp, dtype=np.float64) / sr
+
+        # Sub layer: clean sine for deep weight
+        sub = np.sin(2.0 * np.pi * freq * t) * 0.6
+
+        # Mid layer: FM screech for aggression
+        screech = render_screech(freq, dur_samp, sr).astype(np.float64) * 0.4
+
+        mixed = sub + screech
+
+        # Velocity envelope
+        att = max(1, int(0.005 * sr))
+        rel = min(int(0.03 * sr), dur_samp)
+        env = np.ones(dur_samp, dtype=np.float64)
+        env[:att] = np.linspace(0, 1, att)
+        if rel > 0 and dur_samp > rel:
+            env[-rel:] = np.linspace(1, 0, rel)
+
+        mixed *= env * (note.velocity / 127.0)
+        end = min(start + dur_samp, total_samples)
+        out[start:end] += mixed[:end - start]
+
+    return out.astype(np.float32)
+
+
+def _fast_render_talking_bass(notes: list[Note], total_samples: int,
+                              sr: int, bpm: float) -> np.ndarray:
+    """Talking bass: clean sub sine + formant-morphing mid layer.
+
+    Sub layer gives deep weight, talking layer provides the vowel-morphing
+    "wah" character on top.
+    """
+    out = np.zeros(total_samples, dtype=np.float64)
+    beats_to_sec = 60.0 / bpm
+
+    for note in notes:
+        start = int(note.start * beats_to_sec * sr)
+        dur_samp = int(note.duration * beats_to_sec * sr)
+        if start >= total_samples or dur_samp <= 0:
+            continue
+
+        freq = midi_to_hz(note.pitch)
+        t = np.arange(dur_samp, dtype=np.float64) / sr
+
+        # Sub layer: clean sine for deep weight
+        sub = np.sin(2.0 * np.pi * freq * t) * 0.6
+
+        # Mid layer: formant-morphing talking bass
+        talk = render_talking_bass(freq, dur_samp, sr).astype(np.float64) * 0.4
+
+        mixed = sub + talk
 
         # Velocity envelope
         att = max(1, int(0.005 * sr))
@@ -1345,6 +1429,10 @@ class ArrangementRenderer:
                 return _fast_render_wobble(notes, total_samples, sr, bpm)
             elif patch == "growl":
                 return _fast_render_growl(notes, total_samples, sr, bpm)
+            elif patch == "screech":
+                return _fast_render_screech(notes, total_samples, sr, bpm)
+            elif patch == "talking_bass":
+                return _fast_render_talking_bass(notes, total_samples, sr, bpm)
             elif patch == "sub_heavy":
                 return preset_sub_heavy(sr).render_pattern(notes, total_samples, bpm)
             bass = preset_dark_trap(sr)
@@ -1388,6 +1476,14 @@ class ArrangementRenderer:
                 def render_growl_fn(notes, num_samples, bpm):
                     return _fast_render_growl(notes, num_samples, sr, bpm)
                 return render_growl_fn
+            if patch == "screech":
+                def render_screech_fn(notes, num_samples, bpm):
+                    return _fast_render_screech(notes, num_samples, sr, bpm)
+                return render_screech_fn
+            if patch == "talking_bass":
+                def render_talking_fn(notes, num_samples, bpm):
+                    return _fast_render_talking_bass(notes, num_samples, sr, bpm)
+                return render_talking_fn
             if patch == "sub_heavy":
                 bass_sh = preset_sub_heavy(sr)
                 def render_sub_heavy(notes, num_samples, bpm):

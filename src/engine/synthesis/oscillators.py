@@ -125,6 +125,57 @@ else:
     _saw_loop = _render_saw_loop
 
 
+def _render_square_loop(dt_arr: np.ndarray, phase: float, num_samples: int, pw: float) -> tuple[np.ndarray, float]:
+    """Per-sample polyBLEP square loop — pure Python fallback."""
+    out = np.empty(num_samples, dtype=np.float64)
+    p = phase
+    for i in range(num_samples):
+        dt = dt_arr[i]
+        p += dt
+        p -= math.floor(p)
+        sample = 1.0 if p < pw else -1.0
+        sample += _poly_blep(p, dt)
+        pw_phase = (p - pw) % 1.0
+        sample -= _poly_blep(pw_phase, dt)
+        out[i] = sample
+    return out, p
+
+
+if _HAS_NUMBA:
+    @nb.njit(cache=True)
+    def _render_square_loop_jit(dt_arr, phase, num_samples, pw):
+        out = np.empty(num_samples, dtype=np.float64)
+        p = phase
+        for i in range(num_samples):
+            dt = dt_arr[i]
+            p += dt
+            p -= math.floor(p)
+            sample = 1.0 if p < pw else -1.0
+            # inline polyBLEP at rising edge (phase wrap)
+            if p < dt:
+                t_norm = p / dt
+                sample += t_norm + t_norm - t_norm * t_norm - 1.0
+            elif p > 1.0 - dt:
+                t_norm = (p - 1.0) / dt
+                sample += t_norm * t_norm + t_norm + t_norm + 1.0
+            # inline polyBLEP at falling edge (pulse width crossing)
+            pw_phase = p - pw
+            if pw_phase < 0.0:
+                pw_phase += 1.0
+            if pw_phase < dt:
+                t_norm = pw_phase / dt
+                sample -= t_norm + t_norm - t_norm * t_norm - 1.0
+            elif pw_phase > 1.0 - dt:
+                t_norm = (pw_phase - 1.0) / dt
+                sample -= t_norm * t_norm + t_norm + t_norm + 1.0
+            out[i] = sample
+        return out, p
+
+    _square_loop = _render_square_loop_jit
+else:
+    _square_loop = _render_square_loop
+
+
 # ---------------------------------------------------------------------------
 # Helper: prepare per-sample frequency & dt arrays
 # ---------------------------------------------------------------------------
@@ -273,25 +324,8 @@ def render_square(
     _, dt_arr = _prepare_freq_arrays(freq, num_samples, sample_rate)
 
     pw = float(np.clip(pulse_width, 0.01, 0.99))
-    out = np.empty(num_samples, dtype=np.float64)
-    p = float(phase)
 
-    for i in range(num_samples):
-        dt = dt_arr[i]
-        p += dt
-        p -= math.floor(p)
-
-        # Naive square: +1 for first half, -1 for second half
-        sample = 1.0 if p < pw else -1.0
-
-        # polyBLEP at rising edge (phase wrap at 0/1)
-        sample += _poly_blep(p, dt)
-        # polyBLEP at falling edge (pulse_width crossing)
-        # Shift phase so the PW crossing looks like a wrap
-        pw_phase = (p - pw) % 1.0
-        sample -= _poly_blep(pw_phase, dt)
-
-        out[i] = sample
+    out, p = _square_loop(dt_arr, float(phase), num_samples, pw)
 
     audio = out.astype(np.float32)
     return audio, float(p)

@@ -307,7 +307,7 @@ export default function PatternInspector() {
           <Select
             label="Patch"
             value={String(pattern.params.patch_override ?? "(default)")}
-            choices={["(default)", "reese", "wobble", "growl", "sub_heavy", "808"]}
+            choices={["(default)", "reese", "wobble", "growl", "screech", "talking_bass", "sub_heavy", "808"]}
             onChange={(v) => handleParamChange("patch_override", v === "(default)" ? undefined : v)}
           />
         )}

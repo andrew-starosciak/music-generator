@@ -90,6 +90,10 @@ class Wavetable:
 # ---------------------------------------------------------------------------
 
 
+_BL_CACHE: dict[tuple[int, int], NDArray] = {}
+_BL_CACHE_MAX = 64
+
+
 class WavetableOscillator:
     """Plays back a wavetable with anti-aliased, position-modulated output.
 
@@ -195,12 +199,18 @@ class WavetableOscillator:
         phase = self._phase
         nf = self._wt.num_frames
 
-        # Pre-bandlimit all frames at the current pitch.
-        bl_frames = np.empty((nf, fs), dtype=np.float64)
-        for fi in range(nf):
-            bl_frames[fi] = self._bandlimit_frame(
-                self._wt.data[fi].astype(np.float64), max_harm
-            )
+        # Pre-bandlimit all frames at the current pitch (cached).
+        cache_key = (id(self._wt), max_harm)
+        bl_frames = _BL_CACHE.get(cache_key)
+        if bl_frames is None:
+            bl_frames = np.empty((nf, fs), dtype=np.float64)
+            for fi in range(nf):
+                bl_frames[fi] = self._bandlimit_frame(
+                    self._wt.data[fi].astype(np.float64), max_harm
+                )
+            if len(_BL_CACHE) >= _BL_CACHE_MAX:
+                _BL_CACHE.clear()
+            _BL_CACHE[cache_key] = bl_frames
 
         # Vectorised phase accumulation.
         phase_arr = np.cumsum(np.full(num_samples, dt, dtype=np.float64))
