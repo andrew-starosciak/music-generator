@@ -17,6 +17,12 @@ import math
 import numpy as np
 from scipy import signal as scipy_signal
 
+try:
+    import numba as nb
+    _HAS_NUMBA = True
+except ImportError:
+    _HAS_NUMBA = False
+
 from engine.core.types import AudioArray
 from engine.synthesis.oscillators import (
     render_fm,
@@ -130,6 +136,53 @@ def _formant_filter(
         out /= peak
 
     return out.astype(np.float32)
+
+
+def _svf_lowpass_loop_py(src, cutoff_arr, res, sample_rate, num_samples):
+    """Per-sample SVF lowpass with modulated cutoff — Python fallback."""
+    out = np.empty(num_samples, dtype=np.float64)
+    lp = 0.0
+    bp = 0.0
+    q = 1.0 - res
+    pi = math.pi
+    for i in range(num_samples):
+        f = 2.0 * math.sin(pi * cutoff_arr[i] / sample_rate)
+        if f > 0.95:
+            f = 0.95
+        hp = src[i] - lp - q * bp
+        bp += f * hp
+        lp += f * bp
+        hp = src[i] - lp - q * bp
+        bp += f * hp
+        lp += f * bp
+        out[i] = lp
+    return out
+
+
+if _HAS_NUMBA:
+    @nb.njit(cache=True)
+    def _svf_lowpass_loop_jit(src, cutoff_arr, res, sample_rate, num_samples):
+        out = np.empty(num_samples, dtype=np.float64)
+        lp = 0.0
+        bp = 0.0
+        q = 1.0 - res
+        pi = math.pi
+        for i in range(num_samples):
+            f = 2.0 * math.sin(pi * cutoff_arr[i] / sample_rate)
+            if f > 0.95:
+                f = 0.95
+            hp = src[i] - lp - q * bp
+            bp += f * hp
+            lp += f * bp
+            hp = src[i] - lp - q * bp
+            bp += f * hp
+            lp += f * bp
+            out[i] = lp
+        return out
+
+    _svf_lowpass_loop = _svf_lowpass_loop_jit
+else:
+    _svf_lowpass_loop = _svf_lowpass_loop_py
 
 
 def _one_pole_lowpass(audio: AudioArray, cutoff_hz: float, sample_rate: int) -> AudioArray:
@@ -490,32 +543,8 @@ def render_wobble(
     # Clamp resonance
     res = float(np.clip(resonance, 0.0, 0.95))
 
-    # Per-sample state-variable filter (lowpass output) with resonance.
-    # This is a discretised second-order SVF which handles per-sample
-    # cutoff modulation gracefully.
     src = source.astype(np.float64)
-    out = np.empty(num_samples, dtype=np.float64)
-    lp = 0.0  # lowpass state
-    bp = 0.0  # bandpass state
-
-    for i in range(num_samples):
-        fc = cutoff_arr[i]
-        # SVF coefficient: f = 2 * sin(pi * fc / sr)
-        f = 2.0 * math.sin(math.pi * fc / sample_rate)
-        # Clamp for stability at high cutoffs
-        f = min(f, 0.95)
-        q = 1.0 - res
-
-        # Two-pass update for better frequency tracking
-        hp = src[i] - lp - q * bp
-        bp += f * hp
-        lp += f * bp
-
-        hp = src[i] - lp - q * bp
-        bp += f * hp
-        lp += f * bp
-
-        out[i] = lp
+    out = _svf_lowpass_loop(src, cutoff_arr, res, sample_rate, num_samples)
 
     # Peak normalise the filter output
     peak = np.max(np.abs(out))

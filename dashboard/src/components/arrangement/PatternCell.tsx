@@ -1,4 +1,5 @@
 import { useRecipeStore } from "../../stores/recipeStore";
+import { CHORD_GENERATORS } from "../../stores/recipeStore";
 import type { CSSProperties } from "react";
 
 interface PatternCellProps {
@@ -16,11 +17,24 @@ export default function PatternCell({ sectionId, trackId }: PatternCellProps) {
 
   const isSelected = selectedSectionId === sectionId && selectedTrackId === trackId;
   const hasPattern = !!pattern;
+  const progression =
+    hasPattern && CHORD_GENERATORS.has(pattern.generator) && typeof pattern.params.progression === "string"
+      ? pattern.params.progression
+      : null;
+  const hasCutoff =
+    hasPattern &&
+    Array.isArray(pattern.params.cutoff) &&
+    (pattern.params.cutoff[0] > 20 || pattern.params.cutoff[1] < 20000);
+  const patchOverride =
+    hasPattern && typeof pattern.params.patch_override === "string"
+      ? pattern.params.patch_override
+      : null;
 
   const style: CSSProperties = {
     minWidth: 90,
-    height: 32,
+    height: progression || hasCutoff || patchOverride ? 44 : 32,
     display: "flex",
+    flexDirection: "column",
     alignItems: "center",
     justifyContent: "center",
     border: isSelected
@@ -41,7 +55,22 @@ export default function PatternCell({ sectionId, trackId }: PatternCellProps) {
 
   return (
     <div style={style} onClick={() => selectCell(sectionId, trackId)}>
-      {hasPattern ? pattern.generator : "---"}
+      <span>{hasPattern ? pattern.generator : "---"}</span>
+      {progression && (
+        <span style={{ fontSize: "0.5rem", color: "var(--text-secondary)", marginTop: 1 }}>
+          {progression}
+        </span>
+      )}
+      {hasCutoff && (
+        <span style={{ fontSize: "0.5rem", color: "var(--text-secondary)", marginTop: 1 }}>
+          LP {(pattern.params.cutoff as number[])[0] < (pattern.params.cutoff as number[])[1] ? "↗" : "↘"}
+        </span>
+      )}
+      {patchOverride && (
+        <span style={{ fontSize: "0.5rem", color: "var(--accent-teal)", marginTop: 1 }}>
+          {patchOverride}
+        </span>
+      )}
     </div>
   );
 }

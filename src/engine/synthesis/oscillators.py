@@ -16,6 +16,12 @@ from typing import Union
 import numpy as np
 from numpy.typing import NDArray
 
+try:
+    import numba as nb
+    _HAS_NUMBA = True
+except ImportError:
+    _HAS_NUMBA = False
+
 from engine.core.types import AudioArray
 
 # ---------------------------------------------------------------------------
@@ -78,6 +84,45 @@ def _poly_blep(t: float, dt: float) -> float:
         t_norm = (t - 1.0) / dt
         return t_norm * t_norm + t_norm + t_norm + 1.0
     return 0.0
+
+
+def _render_saw_loop(dt_arr: np.ndarray, phase: float, num_samples: int) -> tuple[np.ndarray, float]:
+    """Per-sample polyBLEP saw loop — pure Python fallback."""
+    out = np.empty(num_samples, dtype=np.float64)
+    p = phase
+    for i in range(num_samples):
+        dt = dt_arr[i]
+        p += dt
+        p -= math.floor(p)
+        sample = 2.0 * p - 1.0
+        sample -= _poly_blep(p, dt)
+        out[i] = sample
+    return out, p
+
+
+if _HAS_NUMBA:
+    @nb.njit(cache=True)
+    def _render_saw_loop_jit(dt_arr, phase, num_samples):
+        out = np.empty(num_samples, dtype=np.float64)
+        p = phase
+        for i in range(num_samples):
+            dt = dt_arr[i]
+            p += dt
+            p -= math.floor(p)
+            sample = 2.0 * p - 1.0
+            # inline polyBLEP
+            if p < dt:
+                t_norm = p / dt
+                sample -= t_norm + t_norm - t_norm * t_norm - 1.0
+            elif p > 1.0 - dt:
+                t_norm = (p - 1.0) / dt
+                sample -= t_norm * t_norm + t_norm + t_norm + 1.0
+            out[i] = sample
+        return out, p
+
+    _saw_loop = _render_saw_loop_jit
+else:
+    _saw_loop = _render_saw_loop
 
 
 # ---------------------------------------------------------------------------
@@ -183,19 +228,7 @@ def render_saw(
     """
     _, dt_arr = _prepare_freq_arrays(freq, num_samples, sample_rate)
 
-    out = np.empty(num_samples, dtype=np.float64)
-    p = float(phase)
-
-    for i in range(num_samples):
-        dt = dt_arr[i]
-        p += dt
-        # Wrap phase into [0, 1)
-        p -= math.floor(p)
-        # Naive saw: ramp from -1 to +1
-        sample = 2.0 * p - 1.0
-        # Apply polyBLEP at the discontinuity (phase wrap at 0/1)
-        sample -= _poly_blep(p, dt)
-        out[i] = sample
+    out, p = _saw_loop(dt_arr, float(phase), num_samples)
 
     audio = out.astype(np.float32)
     return audio, float(p)

@@ -1,8 +1,10 @@
-import { useRecipeStore } from "../../stores/recipeStore";
+import { useState } from "react";
+import { useRecipeStore, CHORD_GENERATORS } from "../../stores/recipeStore";
 import Select from "../controls/Select";
 import Knob from "../controls/Knob";
 import Slider from "../controls/Slider";
 import Toggle from "../controls/Toggle";
+import RangeSlider from "../controls/RangeSlider";
 import type { CSSProperties } from "react";
 
 const GENERATORS_BY_TYPE: Record<string, string[]> = {
@@ -154,6 +156,31 @@ const paramsRow: CSSProperties = {
   alignItems: "flex-end",
 };
 
+const smallBtnStyle: CSSProperties = {
+  background: "var(--accent-teal)",
+  border: "none",
+  borderRadius: 4,
+  color: "#000",
+  padding: "4px 10px",
+  fontSize: "0.65rem",
+  fontWeight: 600,
+  cursor: "pointer",
+  alignSelf: "flex-end",
+  marginBottom: 2,
+};
+
+const dropdownStyle: CSSProperties = {
+  position: "absolute",
+  bottom: "100%",
+  left: 0,
+  background: "var(--bg-secondary)",
+  border: "1px solid var(--border)",
+  borderRadius: 4,
+  padding: 8,
+  zIndex: 10,
+  minWidth: 160,
+};
+
 export default function PatternInspector() {
   const selectedSectionId = useRecipeStore((s) => s.selectedSectionId);
   const selectedTrackId = useRecipeStore((s) => s.selectedTrackId);
@@ -162,6 +189,10 @@ export default function PatternInspector() {
   const clearPattern = useRecipeStore((s) => s.clearPattern);
   const renderPattern = useRecipeStore((s) => s.renderPattern);
   const rendering = useRecipeStore((s) => s.rendering);
+  const applyProgressionToAll = useRecipeStore((s) => s.applyProgressionToAll);
+
+  const [copyOpen, setCopyOpen] = useState(false);
+  const [copyTargets, setCopyTargets] = useState<Set<string>>(new Set());
 
   if (!selectedSectionId || !selectedTrackId) return null;
 
@@ -173,6 +204,7 @@ export default function PatternInspector() {
   const generators = GENERATORS_BY_TYPE[track.type] || ["silence"];
   const currentGen = pattern?.generator || "";
   const paramDefs = currentGen ? (GENERATOR_PARAMS[currentGen] || []) : [];
+  const otherSections = recipe.sections.filter((s) => s.id !== selectedSectionId);
 
   const handleGeneratorChange = (gen: string) => {
     if (gen === "silence" || gen === "") {
@@ -197,6 +229,26 @@ export default function PatternInspector() {
     });
   };
 
+  const toggleCopyTarget = (id: string) => {
+    setCopyTargets((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  };
+
+  const applyCopy = () => {
+    if (!pattern) return;
+    for (const secId of copyTargets) {
+      setPattern(secId, selectedTrackId, {
+        generator: pattern.generator,
+        params: { ...pattern.params },
+      });
+    }
+    setCopyOpen(false);
+    setCopyTargets(new Set());
+  };
+
   return (
     <div style={containerStyle}>
       <div style={titleStyle}>
@@ -210,36 +262,77 @@ export default function PatternInspector() {
           onChange={handleGeneratorChange}
         />
         {pattern && currentGen !== "silence" && (
-          <button
-            style={{
-              background: rendering ? "var(--knob-track)" : "var(--accent-teal)",
-              border: "none",
-              borderRadius: 4,
-              color: "#000",
-              padding: "4px 10px",
-              fontSize: "0.65rem",
-              fontWeight: 600,
-              cursor: rendering ? "not-allowed" : "pointer",
-              alignSelf: "flex-end",
-              marginBottom: 2,
-            }}
-            disabled={rendering}
-            onClick={() => renderPattern(selectedSectionId, selectedTrackId)}
-          >
-            {rendering ? "..." : "Preview"}
-          </button>
+          <>
+            <button
+              style={{
+                ...smallBtnStyle,
+                background: rendering ? "var(--knob-track)" : "var(--accent-teal)",
+                cursor: rendering ? "not-allowed" : "pointer",
+              }}
+              disabled={rendering}
+              onClick={() => renderPattern(selectedSectionId, selectedTrackId)}
+            >
+              {rendering ? "..." : "Preview"}
+            </button>
+            {otherSections.length > 0 && (
+              <div style={{ position: "relative", alignSelf: "flex-end", marginBottom: 2 }}>
+                <button
+                  style={smallBtnStyle}
+                  onClick={() => { setCopyOpen(!copyOpen); setCopyTargets(new Set()); }}
+                >
+                  Copy to...
+                </button>
+                {copyOpen && (
+                  <div style={dropdownStyle}>
+                    {otherSections.map((s) => (
+                      <label key={s.id} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: "0.65rem", color: "var(--text-primary)", marginBottom: 4, cursor: "pointer" }}>
+                        <input type="checkbox" checked={copyTargets.has(s.id)} onChange={() => toggleCopyTarget(s.id)} />
+                        {s.name}
+                      </label>
+                    ))}
+                    <button
+                      style={{ ...smallBtnStyle, marginTop: 4, width: "100%" }}
+                      disabled={copyTargets.size === 0}
+                      onClick={applyCopy}
+                    >
+                      Apply
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        )}
+        {pattern && track.type === "bass" && currentGen !== "silence" && (
+          <Select
+            label="Patch"
+            value={String(pattern.params.patch_override ?? "(default)")}
+            choices={["(default)", "reese", "wobble", "growl", "sub_heavy", "808"]}
+            onChange={(v) => handleParamChange("patch_override", v === "(default)" ? undefined : v)}
+          />
         )}
         {paramDefs.map((p) => {
           const val = pattern?.params[p.key] ?? p.default;
           if (p.type === "choice") {
+            const isProgression = p.key === "progression" && CHORD_GENERATORS.has(currentGen);
             return (
-              <Select
-                key={p.key}
-                label={p.label}
-                value={String(val)}
-                choices={p.choices || []}
-                onChange={(v) => handleParamChange(p.key, v)}
-              />
+              <div key={p.key} style={{ display: "flex", alignItems: "flex-end", gap: 4 }}>
+                <Select
+                  label={p.label}
+                  value={String(val)}
+                  choices={p.choices || []}
+                  onChange={(v) => handleParamChange(p.key, v)}
+                />
+                {isProgression && (
+                  <button
+                    style={{ ...smallBtnStyle, padding: "4px 6px", background: "var(--accent-purple)", color: "#fff" }}
+                    title="Apply this progression to all chord-aware patterns"
+                    onClick={() => applyProgressionToAll(String(val))}
+                  >
+                    All
+                  </button>
+                )}
+              </div>
             );
           }
           if (p.type === "bool") {
@@ -267,6 +360,19 @@ export default function PatternInspector() {
           }
           return null;
         })}
+        {pattern && ["bass", "melody", "pad"].includes(track.type) && (
+          <RangeSlider
+            label="Filter"
+            value={
+              Array.isArray(pattern.params.cutoff)
+                ? (pattern.params.cutoff as [number, number])
+                : [20, 20000]
+            }
+            min={20}
+            max={20000}
+            onChange={(v) => handleParamChange("cutoff", v)}
+          />
+        )}
       </div>
     </div>
   );

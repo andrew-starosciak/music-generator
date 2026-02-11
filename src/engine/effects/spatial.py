@@ -15,7 +15,168 @@ import math
 import numpy as np
 from scipy import signal as scipy_signal
 
+try:
+    import numba as nb
+    _HAS_NUMBA = True
+except ImportError:
+    _HAS_NUMBA = False
+
 from engine.core.types import AudioArray
+
+
+# ---------------------------------------------------------------------------
+# Numba-accelerated inner loops for spatial effects
+# ---------------------------------------------------------------------------
+
+def _chorus_loop_py(signal, buf, buf_size, wp, num_voices, rate_hz,
+                    voice_rate_offsets, voice_phases, base_delay_samp,
+                    depth_samp, sample_rate, n):
+    out_l = np.zeros(n, dtype=np.float64)
+    out_r = np.zeros(n, dtype=np.float64)
+    for i in range(n):
+        buf[wp] = signal[i]
+        for v in range(num_voices):
+            rate = rate_hz + voice_rate_offsets[v]
+            lfo_phase = 2.0 * math.pi * rate * (i / sample_rate) + voice_phases[v]
+            lfo_val = math.sin(lfo_phase)
+            delay_samp = base_delay_samp + depth_samp * lfo_val
+            if delay_samp < 1.0:
+                delay_samp = 1.0
+            if delay_samp > buf_size - 2:
+                delay_samp = buf_size - 2.0
+            read_pos = wp - delay_samp
+            idx0 = int(math.floor(read_pos)) % buf_size
+            idx1 = (idx0 + 1) % buf_size
+            frac = read_pos - math.floor(read_pos)
+            delayed = buf[idx0] * (1.0 - frac) + buf[idx1] * frac
+            if v % 2 == 0:
+                out_l[i] += delayed
+            else:
+                out_r[i] += delayed
+        wp = (wp + 1) % buf_size
+    return out_l, out_r, wp
+
+
+def _stereo_delay_loop_py(signal, bl, br, dl, dr, wpl, wpr, fb, alpha,
+                          lp_state_l, lp_state_r, ping_pong, n):
+    out_l = np.zeros(n, dtype=np.float64)
+    out_r = np.zeros(n, dtype=np.float64)
+    len_bl = len(bl)
+    len_br = len(br)
+    for i in range(n):
+        rpl = (wpl - dl) % len_bl
+        rpr = (wpr - dr) % len_br
+        tap_l = bl[rpl]
+        tap_r = br[rpr]
+        lp_state_l += alpha * (tap_l - lp_state_l)
+        lp_state_r += alpha * (tap_r - lp_state_r)
+        fb_l = lp_state_l
+        fb_r = lp_state_r
+        if ping_pong:
+            bl[wpl] = signal[i] + fb_r * fb
+            br[wpr] = signal[i] + fb_l * fb
+        else:
+            bl[wpl] = signal[i] + fb_l * fb
+            br[wpr] = signal[i] + fb_r * fb
+        out_l[i] = tap_l
+        out_r[i] = tap_r
+        wpl = (wpl + 1) % len_bl
+        wpr = (wpr + 1) % len_br
+    return out_l, out_r, wpl, wpr, lp_state_l, lp_state_r
+
+
+def _plate_reverb_stereo_loop_py(
+    mono, n, mix_amt,
+    pd_buf, pd_size, pd_pos,
+    er_buf, er_size, er_pos, er_taps, er_gains, n_er_taps,
+    comb_buf0, comb_buf1, comb_buf2, comb_buf3,
+    comb_size0, comb_size1, comb_size2, comb_size3,
+    comb_delay0, comb_delay1, comb_delay2, comb_delay3,
+    comb_pos0, comb_pos1, comb_pos2, comb_pos3,
+    comb_fb0, comb_fb1, comb_fb2, comb_fb3,
+    damping, damp_state0, damp_state1, damp_state2, damp_state3,
+    ap_buf0, ap_buf1, ap_size0, ap_size1,
+    ap_delay0, ap_delay1, ap_pos0, ap_pos1, ap_gain,
+):
+    out_l = np.empty(n, dtype=np.float64)
+    out_r = np.empty(n, dtype=np.float64)
+    one_minus_damp = 1.0 - damping
+
+    for i in range(n):
+        # Pre-delay
+        x = pd_buf[pd_pos]
+        pd_buf[pd_pos] = mono[i]
+        pd_pos = (pd_pos + 1) % pd_size
+
+        # Early reflections
+        er_buf[er_pos] = x
+        er_out = 0.0
+        for t in range(n_er_taps):
+            rp = (er_pos - er_taps[t]) % er_size
+            er_out += er_buf[rp] * er_gains[t]
+        er_pos = (er_pos + 1) % er_size
+
+        # Comb 0
+        rp0 = (comb_pos0 - comb_delay0) % comb_size0
+        d0 = comb_buf0[rp0]
+        damp_state0 = d0 * one_minus_damp + damp_state0 * damping
+        comb_buf0[comb_pos0] = er_out + damp_state0 * comb_fb0
+        comb_pos0 = (comb_pos0 + 1) % comb_size0
+        # Comb 1
+        rp1 = (comb_pos1 - comb_delay1) % comb_size1
+        d1 = comb_buf1[rp1]
+        damp_state1 = d1 * one_minus_damp + damp_state1 * damping
+        comb_buf1[comb_pos1] = er_out + damp_state1 * comb_fb1
+        comb_pos1 = (comb_pos1 + 1) % comb_size1
+        # Comb 2
+        rp2 = (comb_pos2 - comb_delay2) % comb_size2
+        d2 = comb_buf2[rp2]
+        damp_state2 = d2 * one_minus_damp + damp_state2 * damping
+        comb_buf2[comb_pos2] = er_out + damp_state2 * comb_fb2
+        comb_pos2 = (comb_pos2 + 1) % comb_size2
+        # Comb 3
+        rp3 = (comb_pos3 - comb_delay3) % comb_size3
+        d3 = comb_buf3[rp3]
+        damp_state3 = d3 * one_minus_damp + damp_state3 * damping
+        comb_buf3[comb_pos3] = er_out + damp_state3 * comb_fb3
+        comb_pos3 = (comb_pos3 + 1) % comb_size3
+
+        late_l = (d0 + d1 + d2 + d3) * 0.25
+        late_r = (d0 - d1 + d2 - d3) * 0.25
+
+        # Allpass 0 on L
+        arp0 = (ap_pos0 - ap_delay0) % ap_size0
+        ap_del0 = ap_buf0[arp0]
+        ap_out_l = -ap_gain * late_l + ap_del0
+        ap_buf0[ap_pos0] = late_l + ap_gain * ap_del0
+        # Allpass 1 on L
+        arp1 = (ap_pos1 - ap_delay1) % ap_size1
+        ap_del1 = ap_buf1[arp1]
+        ap_out_l2 = -ap_gain * ap_out_l + ap_del1
+        ap_buf1[ap_pos1] = ap_out_l + ap_gain * ap_del1
+        ap_pos0 = (ap_pos0 + 1) % ap_size0
+        ap_pos1 = (ap_pos1 + 1) % ap_size1
+
+        late_r = late_r * 0.95 + ap_out_l2 * 0.05
+
+        out_l[i] = mono[i] * (1.0 - mix_amt) + ap_out_l2 * mix_amt
+        out_r[i] = mono[i] * (1.0 - mix_amt) + late_r * mix_amt
+
+    return (out_l, out_r,
+            pd_pos, er_pos,
+            comb_pos0, comb_pos1, comb_pos2, comb_pos3,
+            damp_state0, damp_state1, damp_state2, damp_state3,
+            ap_pos0, ap_pos1)
+
+
+if _HAS_NUMBA:
+    _chorus_loop = nb.njit(cache=True)(_chorus_loop_py)
+    _stereo_delay_loop = nb.njit(cache=True)(_stereo_delay_loop_py)
+    _plate_reverb_stereo_loop = nb.njit(cache=True)(_plate_reverb_stereo_loop_py)
+else:
+    _chorus_loop = _chorus_loop_py
+    _stereo_delay_loop = _stereo_delay_loop_py
+    _plate_reverb_stereo_loop = _plate_reverb_stereo_loop_py
 
 
 # ---------------------------------------------------------------------------
@@ -92,52 +253,15 @@ class Chorus:
             return np.zeros((2, 0), dtype=np.float32)
 
         signal = audio.astype(np.float64)
-        left_acc = np.zeros(n, dtype=np.float64)
-        right_acc = np.zeros(n, dtype=np.float64)
-
         base_delay_samp = self.delay_ms * self.sample_rate / 1000.0
         depth_samp = self.depth_ms * self.sample_rate / 1000.0
 
-        buf = self._buffer
-        buf_size = self._buf_size
-        wp = self._write_pos
-
-        # Pre-compute per-voice LFO signals (vectorised).
-        t = np.arange(n, dtype=np.float64) / self.sample_rate
-        voice_wet_l = np.zeros(n, dtype=np.float64)
-        voice_wet_r = np.zeros(n, dtype=np.float64)
-
-        # We need per-sample buffer reading, so we do it sample-by-sample.
-        # First write into the buffer:
-        out_l = np.zeros(n, dtype=np.float64)
-        out_r = np.zeros(n, dtype=np.float64)
-
-        for i in range(n):
-            buf[wp] = signal[i]
-
-            for v in range(self.num_voices):
-                rate = self.rate_hz + self._voice_rate_offsets[v]
-                lfo_phase = 2.0 * np.pi * rate * (i / self.sample_rate) + self._voice_phases[v]
-                lfo_val = math.sin(lfo_phase)
-
-                delay_samp = base_delay_samp + depth_samp * lfo_val
-                delay_samp = max(1.0, min(delay_samp, buf_size - 2))
-
-                # Linear interpolation read from circular buffer.
-                read_pos = wp - delay_samp
-                idx0 = int(math.floor(read_pos)) % buf_size
-                idx1 = (idx0 + 1) % buf_size
-                frac = read_pos - math.floor(read_pos)
-                delayed = buf[idx0] * (1.0 - frac) + buf[idx1] * frac
-
-                # Pan voices alternately left/right for stereo width.
-                if v % 2 == 0:
-                    out_l[i] += delayed
-                else:
-                    out_r[i] += delayed
-
-            wp = (wp + 1) % buf_size
-
+        out_l, out_r, wp = _chorus_loop(
+            signal, self._buffer, self._buf_size, self._write_pos,
+            self.num_voices, self.rate_hz,
+            self._voice_rate_offsets, self._voice_phases,
+            base_delay_samp, depth_samp, float(self.sample_rate), n,
+        )
         self._write_pos = wp
 
         # Normalise wet voices.
@@ -299,53 +423,23 @@ class StereoDelay:
             return np.zeros((2, 0), dtype=np.float32)
 
         signal = audio.astype(np.float64)
-        out_l = np.zeros(n, dtype=np.float64)
-        out_r = np.zeros(n, dtype=np.float64)
 
-        bl = self._buf_l
-        br = self._buf_r
-        dl = self._delay_l
-        dr = self._delay_r
-        wpl = self._wp_l
-        wpr = self._wp_r
-        fb = self.feedback
-        alpha = self._lp_alpha
-
-        for i in range(n):
-            # Read from delay lines.
-            rpl = (wpl - dl) % len(bl)
-            rpr = (wpr - dr) % len(br)
-            tap_l = bl[rpl]
-            tap_r = br[rpr]
-
-            # Apply lowpass to feedback.
-            self._lp_state_l += alpha * (tap_l - self._lp_state_l)
-            self._lp_state_r += alpha * (tap_r - self._lp_state_r)
-            fb_l = self._lp_state_l
-            fb_r = self._lp_state_r
-
-            if self.ping_pong:
-                # Cross-feed: left feedback goes to right, vice versa.
-                bl[wpl] = signal[i] + fb_r * fb
-                br[wpr] = signal[i] + fb_l * fb
-            else:
-                bl[wpl] = signal[i] + fb_l * fb
-                br[wpr] = signal[i] + fb_r * fb
-
-            out_l[i] = tap_l
-            out_r[i] = tap_r
-
-            wpl = (wpl + 1) % len(bl)
-            wpr = (wpr + 1) % len(br)
-
+        out_l, out_r, wpl, wpr, lp_l, lp_r = _stereo_delay_loop(
+            signal, self._buf_l, self._buf_r,
+            self._delay_l, self._delay_r,
+            self._wp_l, self._wp_r,
+            self.feedback, self._lp_alpha,
+            self._lp_state_l, self._lp_state_r,
+            self.ping_pong, n,
+        )
         self._wp_l = wpl
         self._wp_r = wpr
+        self._lp_state_l = lp_l
+        self._lp_state_r = lp_r
 
         # Mix.
-        dry_l = signal
-        dry_r = signal
-        left = dry_l * (1.0 - self.mix) + out_l * self.mix
-        right = dry_r * (1.0 - self.mix) + out_r * self.mix
+        left = signal * (1.0 - self.mix) + out_l * self.mix
+        right = signal * (1.0 - self.mix) + out_r * self.mix
 
         return np.stack([left, right]).astype(np.float32)
 
@@ -581,38 +675,40 @@ class PlateReverb:
         if n == 0:
             return np.zeros((2, 0), dtype=np.float32)
 
-        out_l = np.empty(n, dtype=np.float64)
-        out_r = np.empty(n, dtype=np.float64)
+        er_taps = np.array(self._er_taps, dtype=np.int64)
+        er_gains = np.array(self._er_gains, dtype=np.float64)
 
-        # Process through the reverb engine.  We need per-sample access
-        # for the comb outputs to create stereo decorrelation.
-        for i in range(n):
-            x = mono[i]
-
-            # Pre-delay.
-            x = self._process_predelay(x)
-
-            # Early reflections.
-            er = self._process_early_reflections(x)
-
-            # Parallel comb filters -- collect individual outputs.
-            comb_outs = []
-            for c in range(4):
-                comb_outs.append(self._process_comb(c, er))
-
-            # Sum combs differently for L and R using offset reading.
-            late_l = sum(comb_outs) * 0.25
-            # For right channel, invert two combs for decorrelation.
-            late_r = (comb_outs[0] - comb_outs[1] + comb_outs[2] - comb_outs[3]) * 0.25
-
-            # Series allpass diffusers (same for both channels).
-            for a in range(2):
-                late_l = self._process_allpass(a, late_l)
-            # We re-diffuse the right channel with sign flips for decorrelation.
-            late_r = late_r * 0.95 + late_l * 0.05  # slight blend for coherence
-
-            out_l[i] = mono[i] * (1.0 - self.mix) + late_l * self.mix
-            out_r[i] = mono[i] * (1.0 - self.mix) + late_r * self.mix
+        (out_l, out_r,
+         pd_pos, er_pos,
+         cp0, cp1, cp2, cp3,
+         ds0, ds1, ds2, ds3,
+         ap0, ap1) = _plate_reverb_stereo_loop(
+            mono, n, self.mix,
+            self._pre_delay_buf, self._pre_delay_samples, self._pre_delay_pos,
+            self._er_buf, len(self._er_buf), self._er_pos, er_taps, er_gains, len(er_taps),
+            self._comb_bufs[0], self._comb_bufs[1], self._comb_bufs[2], self._comb_bufs[3],
+            len(self._comb_bufs[0]), len(self._comb_bufs[1]),
+            len(self._comb_bufs[2]), len(self._comb_bufs[3]),
+            self._comb_delays[0], self._comb_delays[1],
+            self._comb_delays[2], self._comb_delays[3],
+            self._comb_pos[0], self._comb_pos[1],
+            self._comb_pos[2], self._comb_pos[3],
+            self._comb_fb[0], self._comb_fb[1],
+            self._comb_fb[2], self._comb_fb[3],
+            self.damping,
+            self._damp_states[0], self._damp_states[1],
+            self._damp_states[2], self._damp_states[3],
+            self._ap_bufs[0], self._ap_bufs[1],
+            len(self._ap_bufs[0]), len(self._ap_bufs[1]),
+            self._ap_delays[0], self._ap_delays[1],
+            self._ap_pos[0], self._ap_pos[1],
+            self._ap_gain,
+        )
+        self._pre_delay_pos = pd_pos
+        self._er_pos = er_pos
+        self._comb_pos = [cp0, cp1, cp2, cp3]
+        self._damp_states = [ds0, ds1, ds2, ds3]
+        self._ap_pos = [ap0, ap1]
 
         return np.stack([out_l, out_r]).astype(np.float32)
 

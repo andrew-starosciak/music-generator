@@ -1,0 +1,142 @@
+{
+  "version": 1,
+  "globals": {
+    "bpm": 128,
+    "sample_rate": 44100,
+    "seed": 77,
+    "root_note": 53,
+    "scale_type": "natural_minor"
+  },
+  "tracks": [
+    { "id": "kick", "name": "Kick", "type": "drums", "patch": "drums", "gain_db": 0, "pan": 0, "mute": false, "solo": false },
+    { "id": "clap", "name": "Clap", "type": "drums", "patch": "drums", "gain_db": -2, "pan": 0, "mute": false, "solo": false },
+    { "id": "hihat", "name": "Hi-Hat", "type": "drums", "patch": "drums", "gain_db": -4, "pan": 0.1, "mute": false, "solo": false },
+    { "id": "ride", "name": "Ride", "type": "drums", "patch": "drums", "gain_db": -6, "pan": -0.15, "mute": false, "solo": false },
+    { "id": "bass", "name": "Reese", "type": "bass", "patch": "reese", "gain_db": -1, "pan": 0, "mute": false, "solo": false },
+    { "id": "pad", "name": "SS Pad", "type": "pad", "patch": "supersaw", "gain_db": -4, "pan": 0, "mute": false, "solo": false },
+    { "id": "lead", "name": "Mau5 Lead", "type": "melody", "patch": "mau5_pluck", "gain_db": -3, "pan": 0.05, "mute": false, "solo": false },
+    { "id": "arp", "name": "Pluck Arp", "type": "melody", "patch": "arp", "gain_db": -5, "pan": -0.2, "mute": false, "solo": false },
+    { "id": "stab", "name": "Stab", "type": "melody", "patch": "stab", "gain_db": -4, "pan": 0.15, "mute": false, "solo": false },
+    { "id": "riser", "name": "Riser", "type": "fx", "patch": "noise", "gain_db": -6, "pan": 0, "mute": false, "solo": false }
+  ],
+  "sections": [
+    {
+      "id": "intro",
+      "name": "Intro",
+      "section_type": "intro",
+      "bars": 16,
+      "intensity": 0.2,
+      "tempo_mult": 1.0,
+      "transition": null,
+      "patterns": {
+        "hihat": { "generator": "hihat_8th", "params": {} },
+        "lead": { "generator": "call_response", "params": { "root": 53, "seed": 10, "progression": "i-bVI-bIII-bVII", "cutoff": [400, 3000] } }
+      }
+    },
+    {
+      "id": "build_1",
+      "name": "Build 1",
+      "section_type": "build",
+      "bars": 16,
+      "intensity": 0.5,
+      "tempo_mult": 1.0,
+      "transition": null,
+      "patterns": {
+        "kick": { "generator": "four_on_floor", "params": {} },
+        "hihat": { "generator": "hihat_building", "params": { "seed": 33 } },
+        "bass": { "generator": "sub_bass_drop", "params": { "root": 29, "patch_override": "sub_heavy" } },
+        "pad": { "generator": "pad_progression", "params": { "root": 53, "progression": "i-bVI-bIII-bVII", "cutoff": [200, 8000] } },
+        "lead": { "generator": "sustained_lead", "params": { "root": 53, "progression": "i-bVI-bIII-bVII", "cutoff": [300, 10000] } },
+        "riser": { "generator": "noise_riser", "params": {} }
+      }
+    },
+    {
+      "id": "drop_1",
+      "name": "Drop 1",
+      "section_type": "drop",
+      "bars": 32,
+      "intensity": 1.0,
+      "tempo_mult": 1.0,
+      "transition": { "type": "impact", "duration_beats": 4 },
+      "patterns": {
+        "kick": { "generator": "four_on_floor", "params": {} },
+        "clap": { "generator": "clap_2_4", "params": {} },
+        "hihat": { "generator": "hihat_16th", "params": { "seed": 44 } },
+        "ride": { "generator": "ride_8th", "params": { "seed": 55 } },
+        "bass": { "generator": "octave_bass", "params": { "root": 29, "progression": "i-bVI-bIII-bVII", "patch_override": "wobble", "cutoff": [60, 4000] } },
+        "pad": { "generator": "pad_progression", "params": { "root": 53, "progression": "i-bVI-bIII-bVII", "cutoff": [2000, 16000] } },
+        "lead": { "generator": "prog_lead", "params": { "root": 53, "seed": 10, "progression": "i-bVI-bIII-bVII" } },
+        "arp": { "generator": "pluck_arp", "params": { "root": 53, "seed": 22, "progression": "i-bVI-bIII-bVII" } },
+        "stab": { "generator": "chord_stab", "params": { "root": 53, "seed": 42, "style": "offbeat", "progression": "i-bVI-bIII-bVII", "cutoff": [1000, 12000] } }
+      }
+    },
+    {
+      "id": "break_1",
+      "name": "Break",
+      "section_type": "bridge",
+      "bars": 16,
+      "intensity": 0.3,
+      "tempo_mult": 1.0,
+      "transition": null,
+      "patterns": {
+        "pad": { "generator": "pad_progression", "params": { "root": 53, "progression": "i-bVI-bIII-bVII", "cutoff": [6000, 800] } },
+        "lead": { "generator": "call_response", "params": { "root": 53, "seed": 20, "progression": "i-bVI-bIII-bVII", "cutoff": [5000, 600] } },
+        "arp": { "generator": "pluck_arp", "params": { "root": 53, "seed": 30, "progression": "i-bVI-bIII-bVII", "cutoff": [8000, 1000] } }
+      }
+    },
+    {
+      "id": "build_2",
+      "name": "Build 2",
+      "section_type": "build",
+      "bars": 16,
+      "intensity": 0.6,
+      "tempo_mult": 1.0,
+      "transition": null,
+      "patterns": {
+        "kick": { "generator": "four_on_floor", "params": {} },
+        "clap": { "generator": "clap_2_4", "params": {} },
+        "hihat": { "generator": "hihat_building", "params": { "seed": 66 } },
+        "bass": { "generator": "sub_bass_drop", "params": { "root": 29, "patch_override": "sub_heavy" } },
+        "pad": { "generator": "pad_progression", "params": { "root": 53, "progression": "i-bVI-bIII-bVII", "cutoff": [200, 10000] } },
+        "lead": { "generator": "sustained_lead", "params": { "root": 53, "progression": "i-bVI-bIII-bVII", "cutoff": [250, 12000] } },
+        "stab": { "generator": "chord_stab", "params": { "root": 53, "seed": 99, "style": "syncopated", "progression": "i-bVI-bIII-bVII", "cutoff": [300, 10000] } },
+        "riser": { "generator": "noise_riser", "params": {} }
+      }
+    },
+    {
+      "id": "drop_2",
+      "name": "Drop 2",
+      "section_type": "drop",
+      "bars": 32,
+      "intensity": 1.0,
+      "tempo_mult": 1.0,
+      "transition": { "type": "impact", "duration_beats": 4 },
+      "patterns": {
+        "kick": { "generator": "four_on_floor", "params": {} },
+        "clap": { "generator": "clap_2_4", "params": {} },
+        "hihat": { "generator": "hihat_16th", "params": { "seed": 77 } },
+        "ride": { "generator": "ride_8th", "params": { "seed": 88 } },
+        "bass": { "generator": "octave_bass", "params": { "root": 29, "progression": "i-bVI-bIII-bVII", "patch_override": "growl", "cutoff": [80, 5000] } },
+        "pad": { "generator": "pad_progression", "params": { "root": 53, "progression": "i-bVI-bIII-bVII" } },
+        "lead": { "generator": "prog_lead", "params": { "root": 53, "seed": 40, "progression": "i-bVI-bIII-bVII" } },
+        "arp": { "generator": "pluck_arp", "params": { "root": 53, "seed": 50, "progression": "i-bVI-bIII-bVII" } },
+        "stab": { "generator": "chord_stab", "params": { "root": 53, "seed": 77, "style": "pumping", "progression": "i-bVI-bIII-bVII" } }
+      }
+    },
+    {
+      "id": "outro",
+      "name": "Outro",
+      "section_type": "outro",
+      "bars": 16,
+      "intensity": 0.15,
+      "tempo_mult": 1.0,
+      "transition": null,
+      "patterns": {
+        "kick": { "generator": "four_on_floor", "params": {} },
+        "hihat": { "generator": "hihat_8th", "params": {} },
+        "pad": { "generator": "pad_progression", "params": { "root": 53, "progression": "i-bVI-bIII-bVII", "cutoff": [8000, 200] } },
+        "lead": { "generator": "call_response", "params": { "root": 53, "seed": 10, "progression": "i-bVI-bIII-bVII", "cutoff": [6000, 300] } }
+      }
+    }
+  ]
+}

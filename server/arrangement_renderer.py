@@ -26,7 +26,8 @@ from engine.effects.spatial import Chorus, PlateReverb, StereoDelay, StereoWiden
 from engine.mixing.mixer import mono_below
 from engine.synthesis.drums import create_heavy_kit, create_sample_kit
 from engine.synthesis.oscillators import midi_to_hz, render_fm, render_sine
-from engine.synthesis.trap808 import preset_dark_trap
+from engine.synthesis.patches import render_growl, render_wobble
+from engine.synthesis.trap808 import preset_dark_trap, preset_sub_heavy
 from engine.synthesis.wavetable import WavetableOscillator, wt_basic, wt_warm
 
 from music._render import render_for_sections, render_melody, render_pad
@@ -34,6 +35,17 @@ from music._render import render_for_sections, render_melody, render_pad
 from server.recipe import Recipe, generate_pattern
 
 log = logging.getLogger(__name__)
+
+
+def _apply_cutoff(audio: np.ndarray, cutoff, sr: int) -> np.ndarray:
+    """Apply filter sweep if cutoff param is a [start, end] pair."""
+    if not isinstance(cutoff, (list, tuple)) or len(cutoff) != 2:
+        return audio
+    lo, hi = float(cutoff[0]), float(cutoff[1])
+    if lo <= 20 and hi >= 20000:  # bypass — full range
+        return audio
+    from engine.composition.automation import filter_sweep
+    return filter_sweep(audio, sr, lo, hi, len(audio), resonance=0.3, curve="log")
 
 OUTPUT_DIR = Path("output/dashboard_preview")
 SAMPLE_DIR = Path("samples/808")
@@ -411,6 +423,90 @@ def _fast_render_reese(notes: list[Note], total_samples: int,
         mixed = sub + mid
 
         # Amplitude envelope: fast attack, full sustain, short release
+        att = max(1, int(0.005 * sr))
+        rel = min(int(0.03 * sr), dur_samp)
+        env = np.ones(dur_samp, dtype=np.float64)
+        env[:att] = np.linspace(0, 1, att)
+        if rel > 0 and dur_samp > rel:
+            env[-rel:] = np.linspace(1, 0, rel)
+
+        mixed *= env * (note.velocity / 127.0)
+        end = min(start + dur_samp, total_samples)
+        out[start:end] += mixed[:end - start]
+
+    return out.astype(np.float32)
+
+
+def _fast_render_wobble(notes: list[Note], total_samples: int,
+                        sr: int, bpm: float) -> np.ndarray:
+    """Wobble bass: clean sub sine + LFO-modulated wobble mid layer.
+
+    Sub layer gives the deep weight (like reese bass), wobble layer
+    provides the Bassnectar filter movement on top.
+    """
+    out = np.zeros(total_samples, dtype=np.float64)
+    beats_to_sec = 60.0 / bpm
+
+    for note in notes:
+        start = int(note.start * beats_to_sec * sr)
+        dur_samp = int(note.duration * beats_to_sec * sr)
+        if start >= total_samples or dur_samp <= 0:
+            continue
+
+        freq = midi_to_hz(note.pitch)
+        t = np.arange(dur_samp, dtype=np.float64) / sr
+
+        # Sub layer: clean sine for deep weight
+        sub = np.sin(2.0 * np.pi * freq * t) * 0.65
+
+        # Mid layer: wobble-filtered supersaw for movement
+        wobble = render_wobble(freq, dur_samp, sr).astype(np.float64) * 0.4
+
+        mixed = sub + wobble
+
+        # Velocity envelope
+        att = max(1, int(0.005 * sr))
+        rel = min(int(0.03 * sr), dur_samp)
+        env = np.ones(dur_samp, dtype=np.float64)
+        env[:att] = np.linspace(0, 1, att)
+        if rel > 0 and dur_samp > rel:
+            env[-rel:] = np.linspace(1, 0, rel)
+
+        mixed *= env * (note.velocity / 127.0)
+        end = min(start + dur_samp, total_samples)
+        out[start:end] += mixed[:end - start]
+
+    return out.astype(np.float32)
+
+
+def _fast_render_growl(notes: list[Note], total_samples: int,
+                       sr: int, bpm: float) -> np.ndarray:
+    """Growl bass: clean sub sine + formant-filtered growl mid layer.
+
+    Sub layer gives deep weight, growl layer provides the aggressive
+    yah-wah formant character on top.
+    """
+    out = np.zeros(total_samples, dtype=np.float64)
+    beats_to_sec = 60.0 / bpm
+
+    for note in notes:
+        start = int(note.start * beats_to_sec * sr)
+        dur_samp = int(note.duration * beats_to_sec * sr)
+        if start >= total_samples or dur_samp <= 0:
+            continue
+
+        freq = midi_to_hz(note.pitch)
+        t = np.arange(dur_samp, dtype=np.float64) / sr
+
+        # Sub layer: clean sine for deep weight
+        sub = np.sin(2.0 * np.pi * freq * t) * 0.6
+
+        # Mid layer: formant growl for aggression
+        growl = render_growl(freq, dur_samp, sr).astype(np.float64) * 0.45
+
+        mixed = sub + growl
+
+        # Velocity envelope
         att = max(1, int(0.005 * sr))
         rel = min(int(0.03 * sr), dur_samp)
         env = np.ones(dur_samp, dtype=np.float64)
@@ -905,14 +1001,20 @@ class ArrangementRenderer:
         total_samples = int(total_beats * 60.0 / bpm * sr)
 
         notes = generate_pattern(algo, preview_bars, bpm, bpb, global_seed=g.seed)
+        effective_patch = algo.params.get("patch_override") or track.patch
         if not notes:
             # Render silence
             audio = np.zeros(total_samples, dtype=np.float32)
         else:
-            audio = self._render_track_audio(track.type, track.patch, notes,
+            audio = self._render_track_audio(track.type, effective_patch, notes,
                                              total_samples, sr, bpm, fast=True)
             if audio is None:
                 audio = np.zeros(total_samples, dtype=np.float32)
+
+        # Apply per-section filter sweep
+        cutoff = algo.params.get("cutoff")
+        if cutoff:
+            audio = _apply_cutoff(audio, cutoff, sr)
 
         # Apply gain only, no effects
         gain = 10 ** (track.gain_db / 20.0)
@@ -971,7 +1073,8 @@ class ArrangementRenderer:
             if not notes:
                 continue
 
-            audio = self._render_track_audio(track.type, track.patch, notes,
+            effective_patch = algo.params.get("patch_override") or track.patch
+            audio = self._render_track_audio(track.type, effective_patch, notes,
                                              total_samples, sr, bpm, fast=True)
             if audio is None:
                 continue
@@ -981,6 +1084,11 @@ class ArrangementRenderer:
                 kick_audio += self._extract_kick_audio(notes, total_samples, sr, bpm)
 
             raw_tracks[track_id] = audio
+
+            # Apply per-section filter sweep
+            cutoff = algo.params.get("cutoff")
+            if cutoff:
+                raw_tracks[track_id] = _apply_cutoff(raw_tracks[track_id], cutoff, sr)
 
         # Second pass: apply effects, sidechain, gain, pan, mix to stereo
         mix = np.zeros((2, total_samples), dtype=np.float64)
@@ -1085,11 +1193,48 @@ class ArrangementRenderer:
             if solo_tracks and track_id not in solo_tracks:
                 continue
 
-            render_fn = self._make_section_render_fn(track.type, track.patch,
-                                                     sr, full_mode=True)
-            audio = render_for_sections(section_map, section_patterns,
-                                        render_fn, total_samples, bpm)
+            # Check if any section overrides this track's patch
+            overrides = {}
+            for rs in recipe.sections:
+                algo = rs.patterns.get(track_id)
+                if algo:
+                    po = algo.params.get("patch_override")
+                    if po and po != track.patch:
+                        overrides[rs.id] = po
+
+            if overrides:
+                # Per-section render with varying patches
+                audio = np.zeros(total_samples, dtype=np.float32)
+                for sec_name, notes in section_patterns.items():
+                    entry = section_map.get(sec_name)
+                    if entry is None or not notes:
+                        continue
+                    s, e = entry["start_sample"], entry["end_sample"]
+                    sec_samples = e - s
+                    eff_patch = overrides.get(sec_name, track.patch)
+                    render_fn = self._make_section_render_fn(
+                        track.type, eff_patch, sr, full_mode=True)
+                    sec_audio = render_fn(notes, sec_samples, bpm)
+                    if sec_audio is not None:
+                        n = min(len(sec_audio), sec_samples)
+                        audio[s:s + n] += sec_audio[:n]
+            else:
+                render_fn = self._make_section_render_fn(track.type, track.patch,
+                                                         sr, full_mode=True)
+                audio = render_for_sections(section_map, section_patterns,
+                                            render_fn, total_samples, bpm)
             raw_tracks[track_id] = audio
+
+            # Apply per-section filter sweeps
+            for rs in recipe.sections:
+                algo = rs.patterns.get(track_id)
+                if algo and algo.params.get("cutoff"):
+                    entry = section_map.get(rs.id)
+                    if entry:
+                        s, e = entry["start_sample"], entry["end_sample"]
+                        raw_tracks[track_id][s:e] = _apply_cutoff(
+                            raw_tracks[track_id][s:e], algo.params["cutoff"], sr
+                        )
 
             # Extract kick for sidechain
             if track.type == "drums":
@@ -1196,6 +1341,12 @@ class ArrangementRenderer:
         elif track_type == "bass":
             if patch == "reese":
                 return _fast_render_reese(notes, total_samples, sr, bpm)
+            elif patch == "wobble":
+                return _fast_render_wobble(notes, total_samples, sr, bpm)
+            elif patch == "growl":
+                return _fast_render_growl(notes, total_samples, sr, bpm)
+            elif patch == "sub_heavy":
+                return preset_sub_heavy(sr).render_pattern(notes, total_samples, bpm)
             bass = preset_dark_trap(sr)
             return bass.render_pattern(notes, total_samples, bpm)
         elif track_type == "melody":
@@ -1229,6 +1380,19 @@ class ArrangementRenderer:
                 def render_reese(notes, num_samples, bpm):
                     return _fast_render_reese(notes, num_samples, sr, bpm)
                 return render_reese
+            if patch == "wobble":
+                def render_wobble_fn(notes, num_samples, bpm):
+                    return _fast_render_wobble(notes, num_samples, sr, bpm)
+                return render_wobble_fn
+            if patch == "growl":
+                def render_growl_fn(notes, num_samples, bpm):
+                    return _fast_render_growl(notes, num_samples, sr, bpm)
+                return render_growl_fn
+            if patch == "sub_heavy":
+                bass_sh = preset_sub_heavy(sr)
+                def render_sub_heavy(notes, num_samples, bpm):
+                    return bass_sh.render_pattern(notes, num_samples, bpm)
+                return render_sub_heavy
             bass = preset_dark_trap(sr)
             def render_bass(notes, num_samples, bpm):
                 return bass.render_pattern(notes, num_samples, bpm)
