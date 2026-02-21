@@ -1,0 +1,11 @@
+{
+  "name": "Marimba",
+  "zones": [
+    {
+      "file": "marimba_Bb.wav",
+      "root_note": 58
+    }
+  ],
+  "attack": 0.002,
+  "release": 0.05
+}

@@ -770,6 +770,106 @@ def cmd_mix(args: argparse.Namespace) -> None:
     _print_stats(mix, path, elapsed=elapsed)
 
 
+def cmd_patch(args: argparse.Namespace) -> None:
+    """Render a named synth patch."""
+    from engine.synthesis.patches import (
+        render_reese, render_growl, render_screech, render_wobble,
+        render_talking_bass, render_dark_lead, render_dark_pad, render_pluck,
+        render_proghouse_pad, render_proghouse_pluck, render_proghouse_bass,
+    )
+    from engine.synthesis.oscillators import midi_to_hz
+
+    patches = {
+        "reese": render_reese,
+        "growl": render_growl,
+        "screech": render_screech,
+        "wobble": render_wobble,
+        "talking_bass": render_talking_bass,
+        "dark_lead": render_dark_lead,
+        "dark_pad": render_dark_pad,
+        "pluck": render_pluck,
+        "proghouse_pad": render_proghouse_pad,
+        "proghouse_pluck": render_proghouse_pluck,
+        "proghouse_bass": render_proghouse_bass,
+    }
+
+    name = args.name
+    if name not in patches:
+        print(f"Unknown patch: {name!r}. Available: {', '.join(sorted(patches))}")
+        sys.exit(1)
+
+    t0 = time.monotonic()
+    midi = _note_name_to_midi(args.note)
+    freq = midi_to_hz(midi)
+    dur_samp = int(args.duration * SR)
+
+    fn = patches[name]
+    audio = fn(freq, dur_samp, SR)
+
+    # Handle stereo output (proghouse_pad returns (2, N))
+    if audio.ndim == 2:
+        audio = (audio[0] + audio[1]) * 0.5  # mono mixdown for preview
+
+    audio = _normalize_peak(audio)
+    elapsed = time.monotonic() - t0
+
+    path = OUTPUT_DIR / f"patch_{name}.wav"
+    _save_wav(audio, path)
+    print(f"Patch '{name}' ({args.note}, {freq:.1f} Hz):")
+    _print_stats(audio, path, elapsed=elapsed)
+
+
+def cmd_instrument(args: argparse.Namespace) -> None:
+    """Render a sample instrument note."""
+    from engine.synthesis.sample_instrument import SampleInstrument
+
+    t0 = time.monotonic()
+    midi = _note_name_to_midi(args.note)
+    dur_samp = int(args.duration * SR)
+
+    inst = SampleInstrument.from_directory(args.path, SR)
+    audio = inst.render_note(midi, dur_samp, velocity=100)
+    audio = _normalize_peak(audio)
+    elapsed = time.monotonic() - t0
+
+    inst_name = inst.name or Path(args.path).name
+    path = OUTPUT_DIR / f"instrument_{inst_name}.wav"
+    _save_wav(audio, path)
+    print(f"Instrument '{inst_name}' ({args.note}, MIDI {midi}):")
+    print(f"  Zones: {len(inst.zones)}")
+    _print_stats(audio, path, elapsed=elapsed)
+
+
+def cmd_drumkit(args: argparse.Namespace) -> None:
+    """Render a drum kit loop from a sample directory."""
+    from engine.synthesis.sample_player import SampleDrumKit
+    from engine.composition.trap_patterns import full_trap_beat
+
+    t0 = time.monotonic()
+    bars = args.bars
+    total_beats = bars * BPB
+    total_samples = _beats_to_samples(total_beats, bpm=args.bpm)
+
+    kit = SampleDrumKit.from_directory(args.kit, sample_rate=SR)
+
+    beat = full_trap_beat(bars=bars, bpb=BPB, style="dark")
+    all_notes = []
+    for track_name, notes in beat.items():
+        if track_name != "808":
+            all_notes.extend(notes)
+
+    audio = kit.render_pattern(all_notes, total_samples, args.bpm)
+    audio = _normalize_peak(audio)
+    elapsed = time.monotonic() - t0
+
+    kit_name = Path(args.kit).name
+    path = OUTPUT_DIR / f"drumkit_{kit_name}.wav"
+    _save_wav(audio, path)
+    print(f"Drum kit '{kit_name}' ({bars} bars, {len(all_notes)} hits, {args.bpm} BPM):")
+    print(f"  Samples loaded: {len(kit.samples)}")
+    _print_stats(audio, path, elapsed=elapsed)
+
+
 # ---------------------------------------------------------------------------
 # Argument parser
 # ---------------------------------------------------------------------------
@@ -883,6 +983,32 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--demo", type=str, default="trap", help="Demo name")
     p.add_argument("--bars", type=int, default=8, help="Number of bars")
     p.set_defaults(func=cmd_mix)
+
+    # -- patch --
+    p = sub.add_parser("patch", help="Render a named synth patch")
+    p.add_argument("--name", type=str, required=True,
+                   help="Patch name (reese, growl, screech, wobble, talking_bass, "
+                        "dark_lead, dark_pad, pluck, proghouse_pad, proghouse_pluck, "
+                        "proghouse_bass)")
+    p.add_argument("--note", type=str, default="C2", help="Note name")
+    p.add_argument("--duration", type=float, default=2.0, help="Duration (s)")
+    p.set_defaults(func=cmd_patch)
+
+    # -- instrument --
+    p = sub.add_parser("instrument", help="Render a sample instrument note")
+    p.add_argument("--path", type=str, required=True,
+                   help="Path to instrument directory (with instrument.json)")
+    p.add_argument("--note", type=str, default="C4", help="Note name")
+    p.add_argument("--duration", type=float, default=2.0, help="Duration (s)")
+    p.set_defaults(func=cmd_instrument)
+
+    # -- drumkit --
+    p = sub.add_parser("drumkit", help="Render a drum loop from a sample kit")
+    p.add_argument("--kit", type=str, default="samples/808",
+                   help="Path to drum kit directory")
+    p.add_argument("--bars", type=int, default=4, help="Number of bars")
+    p.add_argument("--bpm", type=float, default=BPM, help="Tempo BPM")
+    p.set_defaults(func=cmd_drumkit)
 
     return parser
 

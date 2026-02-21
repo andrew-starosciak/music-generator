@@ -1,13 +1,68 @@
 {
-  "36": "kick_808",
-  "35": "kick_808",
-  "38": "snare",
-  "40": "snare",
-  "39": "clap",
-  "42": "hihat_closed",
-  "44": "hihat_closed",
-  "51": "hihat_closed",
-  "46": "hihat_open",
-  "49": "hihat_open",
-  "37": "rimshot"
+  "format": "extended",
+  "choke_groups": {
+    "hihats": [42, 44, 46, 49]
+  },
+  "samples": {
+    "35": {
+      "file": "kick_808.wav",
+      "gain_db": 1.0,
+      "decay_ms": 500
+    },
+    "36": {
+      "file": "kick_808.wav",
+      "gain_db": 1.0,
+      "decay_ms": 500
+    },
+    "37": {
+      "file": "rimshot.wav",
+      "gain_db": -1.0,
+      "decay_ms": 300
+    },
+    "38": {
+      "file": "snare.wav",
+      "gain_db": 0.0,
+      "decay_ms": 350
+    },
+    "39": {
+      "file": "clap.wav",
+      "gain_db": -1.0,
+      "decay_ms": 250
+    },
+    "40": {
+      "file": "snare.wav",
+      "gain_db": 0.0,
+      "decay_ms": 350
+    },
+    "42": {
+      "file": "hihat_closed.wav",
+      "gain_db": -3.0,
+      "decay_ms": 120,
+      "choke_group": "hihats"
+    },
+    "44": {
+      "file": "hihat_closed.wav",
+      "gain_db": -3.0,
+      "decay_ms": 80,
+      "choke_group": "hihats"
+    },
+    "46": {
+      "file": "hihat_open.wav",
+      "gain_db": -4.0,
+      "decay_ms": 800,
+      "choke_group": "hihats"
+    },
+    "49": {
+      "file": "hihat_open.wav",
+      "gain_db": -4.0,
+      "decay_ms": 800,
+      "choke_group": "hihats"
+    },
+    "51": {
+      "file": "hihat_closed.wav",
+      "gain_db": -3.0,
+      "decay_ms": 120,
+      "choke_group": "hihats"
+    }
+  }
 }

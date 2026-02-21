@@ -150,10 +150,10 @@ def mono_below(
     left = audio[0].astype(np.float64)
     right = audio[1].astype(np.float64)
 
-    low_l = scipy_signal.sosfilt(sos_lp, scipy_signal.sosfilt(sos_lp, left))
-    low_r = scipy_signal.sosfilt(sos_lp, scipy_signal.sosfilt(sos_lp, right))
-    high_l = scipy_signal.sosfilt(sos_hp, scipy_signal.sosfilt(sos_hp, left))
-    high_r = scipy_signal.sosfilt(sos_hp, scipy_signal.sosfilt(sos_hp, right))
+    low_l = scipy_signal.sosfiltfilt(sos_lp, left)
+    low_r = scipy_signal.sosfiltfilt(sos_lp, right)
+    high_l = scipy_signal.sosfiltfilt(sos_hp, left)
+    high_r = scipy_signal.sosfiltfilt(sos_hp, right)
 
     low_mono = (low_l + low_r) * 0.5
 

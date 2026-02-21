@@ -1,0 +1,13 @@
+{
+  "name": "Flute",
+  "zones": [
+    {
+      "file": "flute_tremolo.wav",
+      "root_note": 60,
+      "loop": true
+    }
+  ],
+  "attack": 0.02,
+  "release": 0.1,
+  "loop": true
+}

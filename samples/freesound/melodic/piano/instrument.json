@@ -1,0 +1,11 @@
+{
+  "name": "Piano",
+  "zones": [
+    {
+      "file": "piano_hit.wav",
+      "root_note": 60
+    }
+  ],
+  "attack": 0.003,
+  "release": 0.08
+}

@@ -7,6 +7,7 @@ signal paths (wobble bass, master bus, etc.).
 
 from __future__ import annotations
 
+import numpy as np
 import pedalboard
 
 from engine.core.types import AudioArray, AudioBuffer
@@ -187,6 +188,30 @@ class EffectsChain:
         self._board.append(plugin)
         return self
 
+    # -- custom DSP ------------------------------------------------------------
+
+    def add_tape_saturation(
+        self,
+        drive: float = 1.2,
+        asymmetry: float = 0.15,
+    ) -> "EffectsChain":
+        """Add gentle asymmetric tape-style saturation.
+
+        Implemented as a custom numpy processing step that applies
+        soft-clipping with slight asymmetry to emulate analog tape
+        compression and warmth.
+
+        Parameters
+        ----------
+        drive:
+            Input gain before saturation (1.0 = unity, >1.0 pushes into sat).
+        asymmetry:
+            Positive/negative asymmetry (0.0 = symmetric, 0.3 = pronounced).
+        """
+        self._tape_drive = drive
+        self._tape_asymmetry = asymmetry
+        return self
+
     # -- processing ------------------------------------------------------------
 
     def process(self, audio: AudioBuffer) -> AudioBuffer:
@@ -202,8 +227,13 @@ class EffectsChain:
         AudioBuffer
             A new buffer containing the processed audio at the same sample rate.
         """
+        # Apply tape saturation before the pedalboard chain if configured
+        data = audio.data
+        if hasattr(self, "_tape_drive"):
+            data = _tape_saturate(data, self._tape_drive, self._tape_asymmetry)
+
         processed: AudioArray = self._board(
-            audio.data,
+            data,
             sample_rate=audio.sample_rate,
         )
         return AudioBuffer(data=processed, sample_rate=audio.sample_rate)
@@ -223,6 +253,28 @@ class EffectsChain:
 # ---------------------------------------------------------------------------
 # Factory presets
 # ---------------------------------------------------------------------------
+
+def _tape_saturate(
+    audio: AudioArray,
+    drive: float = 1.2,
+    asymmetry: float = 0.15,
+) -> AudioArray:
+    """Apply subtle asymmetric tape-style saturation.
+
+    Uses ``tanh`` soft-clipping with a DC offset to create gentle
+    even-harmonic content (asymmetric distortion), emulating the
+    compression characteristics of analog tape machines.
+    """
+    x = audio.astype(np.float64) * drive
+    # Asymmetric clipping: offset positive side slightly
+    x = np.tanh(x + asymmetry * x * x) / np.tanh(drive)
+    # Remove any DC offset introduced by asymmetry
+    if x.ndim == 1:
+        x -= np.mean(x)
+    else:
+        x -= np.mean(x, axis=-1, keepdims=True)
+    return x.astype(np.float32)
+
 
 def wobble_bass_chain(
     sample_rate: int = 44100,
@@ -259,6 +311,8 @@ def master_chain(sample_rate: int = 44100) -> EffectsChain:
     return (
         EffectsChain(sample_rate)
         .add_highpass(cutoff_hz=30.0)
-        .add_compressor(threshold_db=-10.0, ratio=3.0)
-        .add_limiter(threshold_db=-1.0)
+        .add_compressor(threshold_db=-4.0, ratio=1.5, attack_ms=10.0, release_ms=150.0)
+        .add_gain(gain_db=1.0)
+        .add_tape_saturation(drive=1.2, asymmetry=0.15)
+        .add_limiter(threshold_db=-0.5, release_ms=150.0)
     )

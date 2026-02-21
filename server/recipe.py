@@ -21,6 +21,7 @@ class RecipeGlobal(BaseModel):
     seed: int = 42
     root_note: int = 48
     scale_type: str = "natural_minor"
+    drum_kit: str | None = None  # Optional path to sample kit directory
 
 
 class RecipeTrack(BaseModel):
@@ -607,7 +608,9 @@ def generate_pattern(
         return []
 
     fn = GENERATORS[name]
-    params = dict(algo.params)
+    # Strip renderer-only params that aren't generator kwargs
+    params = {k: v for k, v in algo.params.items()
+              if k not in ("sample_path", "sample_root_note", "patch_override", "cutoff")}
     params["bars"] = bars
 
     if name in _BPB_GENERATORS:

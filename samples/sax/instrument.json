@@ -1,0 +1,11 @@
+{
+  "name": "Alto Sax",
+  "zones": [
+    {
+      "file": "alto_sax_C4.wav",
+      "root_note": 60
+    }
+  ],
+  "attack": 0.01,
+  "release": 0.08
+}

@@ -17,7 +17,8 @@
     { "id": "lead", "name": "Mau5 Lead", "type": "melody", "patch": "mau5_pluck", "gain_db": -3, "pan": 0.05, "mute": false, "solo": false },
     { "id": "arp", "name": "Pluck Arp", "type": "melody", "patch": "arp", "gain_db": -5, "pan": -0.2, "mute": false, "solo": false },
     { "id": "stab", "name": "Stab", "type": "melody", "patch": "stab", "gain_db": -4, "pan": 0.15, "mute": false, "solo": false },
-    { "id": "riser", "name": "Riser", "type": "fx", "patch": "noise", "gain_db": -6, "pan": 0, "mute": false, "solo": false }
+    { "id": "riser", "name": "Riser", "type": "fx", "patch": "noise", "gain_db": -6, "pan": 0, "mute": false, "solo": false },
+    { "id": "piano", "name": "Piano", "type": "melody", "patch": "pluck", "gain_db": -5, "pan": -0.1, "mute": false, "solo": false }
   ],
   "sections": [
     {
@@ -40,7 +41,7 @@
       "bars": 16,
       "intensity": 0.5,
       "tempo_mult": 1.0,
-      "transition": null,
+      "transition": { "type": "pitch_riser", "duration_beats": 16 },
       "patterns": {
         "kick": { "generator": "four_on_floor", "params": {} },
         "hihat": { "generator": "hihat_building", "params": { "seed": 33 } },
@@ -77,11 +78,12 @@
       "bars": 16,
       "intensity": 0.3,
       "tempo_mult": 1.0,
-      "transition": null,
+      "transition": { "type": "downlifter", "duration_beats": 4 },
       "patterns": {
         "pad": { "generator": "pad_progression", "params": { "root": 53, "progression": "i-bVI-bIII-bVII", "cutoff": [6000, 800] } },
         "lead": { "generator": "call_response", "params": { "root": 53, "seed": 20, "progression": "i-bVI-bIII-bVII", "cutoff": [5000, 600] } },
-        "arp": { "generator": "pluck_arp", "params": { "root": 53, "seed": 30, "progression": "i-bVI-bIII-bVII", "cutoff": [8000, 1000] } }
+        "arp": { "generator": "pluck_arp", "params": { "root": 53, "seed": 30, "progression": "i-bVI-bIII-bVII", "cutoff": [8000, 1000] } },
+        "piano": { "generator": "sustained_lead", "params": { "root": 53, "progression": "i-bVI-bIII-bVII", "sample_path": "samples/freesound/melodic/piano_hit.wav", "sample_root_note": 60 } }
       }
     },
     {
@@ -91,7 +93,7 @@
       "bars": 16,
       "intensity": 0.6,
       "tempo_mult": 1.0,
-      "transition": null,
+      "transition": { "type": "pitch_riser", "duration_beats": 16 },
       "patterns": {
         "kick": { "generator": "four_on_floor", "params": {} },
         "clap": { "generator": "clap_2_4", "params": {} },
@@ -118,7 +120,7 @@
         "ride": { "generator": "ride_8th", "params": { "seed": 88 } },
         "bass": { "generator": "octave_bass", "params": { "root": 29, "progression": "i-bVI-bIII-bVII", "patch_override": "growl", "cutoff": [80, 5000] } },
         "pad": { "generator": "pad_progression", "params": { "root": 53, "progression": "i-bVI-bIII-bVII" } },
-        "lead": { "generator": "prog_lead", "params": { "root": 53, "seed": 40, "progression": "i-bVI-bIII-bVII" } },
+        "lead": { "generator": "prog_lead", "params": { "root": 53, "seed": 40, "progression": "i-bVI-bIII-bVII", "patch_override": "strobe_lead" } },
         "arp": { "generator": "pluck_arp", "params": { "root": 53, "seed": 50, "progression": "i-bVI-bIII-bVII" } },
         "stab": { "generator": "chord_stab", "params": { "root": 53, "seed": 77, "style": "pumping", "progression": "i-bVI-bIII-bVII" } }
       }
@@ -135,7 +137,8 @@
         "kick": { "generator": "four_on_floor", "params": {} },
         "hihat": { "generator": "hihat_8th", "params": {} },
         "pad": { "generator": "pad_progression", "params": { "root": 53, "progression": "i-bVI-bIII-bVII", "cutoff": [8000, 200] } },
-        "lead": { "generator": "call_response", "params": { "root": 53, "seed": 10, "progression": "i-bVI-bIII-bVII", "cutoff": [6000, 300] } }
+        "lead": { "generator": "call_response", "params": { "root": 53, "seed": 10, "progression": "i-bVI-bIII-bVII", "cutoff": [6000, 300] } },
+        "piano": { "generator": "call_response", "params": { "root": 53, "seed": 15, "progression": "i-bVI-bIII-bVII", "sample_path": "samples/freesound/melodic/piano_hit.wav", "sample_root_note": 60 } }
       }
     }
   ]

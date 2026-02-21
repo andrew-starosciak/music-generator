@@ -72,6 +72,54 @@ talking bass patches that emulate the Skrillex "yah-wah" aesthetic.
 # ---------------------------------------------------------------------------
 
 
+def _analog_drift(
+    num_samples: int,
+    sample_rate: int,
+    max_cents: float = 2.0,
+    rate_hz: float = 3.0,
+) -> np.ndarray:
+    """Generate slow brownian pitch drift to simulate analog oscillator instability.
+
+    Returns a per-sample frequency multiplier array (centered around 1.0)
+    that drifts by up to *max_cents* at a rate below *rate_hz*.
+
+    Parameters
+    ----------
+    num_samples:
+        Length of the output array.
+    sample_rate:
+        Sample rate in Hz.
+    max_cents:
+        Maximum drift magnitude in cents.
+    rate_hz:
+        Maximum drift rate in Hz (brownian noise is lowpassed here).
+
+    Returns
+    -------
+    np.ndarray
+        ``(num_samples,)`` float64 frequency multiplier (1.0 ± drift).
+    """
+    # Generate white noise then lowpass to get slow brownian movement
+    rng = np.random.RandomState(hash(num_samples) & 0xFFFFFFFF)
+    noise = rng.randn(num_samples).astype(np.float64)
+
+    # One-pole lowpass at rate_hz
+    alpha = 1.0 - math.exp(-2.0 * math.pi * rate_hz / sample_rate)
+    filtered = np.empty(num_samples, dtype=np.float64)
+    y = 0.0
+    for i in range(num_samples):
+        y += alpha * (noise[i] - y)
+        filtered[i] = y
+
+    # Normalize to [-1, 1] then scale to cents
+    peak = np.max(np.abs(filtered))
+    if peak > 0:
+        filtered /= peak
+
+    cents = filtered * max_cents
+    return np.power(2.0, cents / 1200.0)
+
+
 def _formant_filter(
     audio: AudioArray,
     sample_rate: int,
@@ -256,15 +304,20 @@ def render_reese(
     AudioArray
         Mono float32 audio with thick phasing character.
     """
-    # Primary oscillator -- straight saw at the fundamental
-    osc1, _ = render_saw(freq, num_samples, sample_rate)
+    # Analog drift on both oscillators for natural movement
+    drift1 = _analog_drift(num_samples, sample_rate, max_cents=2.0, rate_hz=3.0)
+    drift2 = _analog_drift(num_samples, sample_rate, max_cents=2.5, rate_hz=2.5)
+
+    # Primary oscillator with drift
+    freq1_arr = freq * drift1
+    osc1, _ = render_saw(freq1_arr, num_samples, sample_rate)
 
     # LFO modulates the second oscillator's pitch around the detuned centre.
     lfo, _ = render_lfo(lfo_rate, num_samples, sample_rate, shape="sine", depth=1.0)
     lfo_cents = detune_cents + lfo * 5.0
 
-    # Convert per-sample cents offset into a frequency array
-    freq2_arr = freq * np.power(2.0, lfo_cents / 1200.0).astype(np.float64)
+    # Convert per-sample cents offset into a frequency array (with drift)
+    freq2_arr = freq * np.power(2.0, lfo_cents / 1200.0).astype(np.float64) * drift2
 
     # Second oscillator -- render_saw accepts a per-sample freq array
     osc2, _ = render_saw(freq2_arr, num_samples, sample_rate)
@@ -701,11 +754,14 @@ def render_dark_lead(
     AudioArray
         Mono float32 dark lead audio.
     """
-    # --- Layer 1: Detuned saw pair for body ---
+    # --- Layer 1: Detuned saw pair for body (with analog drift) ---
     detune_ratio = 2.0 ** (8.0 / 1200.0)  # 8 cents detune
-    saw1, _ = render_saw(freq, num_samples, sample_rate)
-    saw2, _ = render_saw(freq * detune_ratio, num_samples, sample_rate, phase=0.3)
-    saw3, _ = render_saw(freq / detune_ratio, num_samples, sample_rate, phase=0.6)
+    drift1 = _analog_drift(num_samples, sample_rate, max_cents=1.5, rate_hz=3.5)
+    drift2 = _analog_drift(num_samples, sample_rate, max_cents=2.0, rate_hz=3.0)
+    drift3 = _analog_drift(num_samples, sample_rate, max_cents=1.8, rate_hz=2.8)
+    saw1, _ = render_saw(freq * drift1, num_samples, sample_rate)
+    saw2, _ = render_saw(freq * detune_ratio * drift2, num_samples, sample_rate, phase=0.3)
+    saw3, _ = render_saw(freq / detune_ratio * drift3, num_samples, sample_rate, phase=0.6)
 
     saw_mix = (
         saw1.astype(np.float64) * 0.4
@@ -847,15 +903,18 @@ def render_dark_pad(
     Returns
     -------
     AudioArray
-        Mono float32 atmospheric pad audio.
+        **Stereo** float32 atmospheric pad audio ``(2, num_samples)``.
     """
-    # --- Layer 1: Slowly morphing warm wavetable ---
+    # --- Layer 1: Slowly morphing warm wavetable with analog drift ---
+    drift1 = _analog_drift(num_samples, sample_rate, max_cents=1.5, rate_hz=2.0)
+    drift2 = _analog_drift(num_samples, sample_rate, max_cents=2.0, rate_hz=1.8)
+
     wt = wt_warm()
     wt_osc1 = WavetableOscillator(wt, sample_rate=sample_rate)
     # Slow triangle LFO sweeps through the wavetable
     pos_lfo, _ = render_lfo(morph_rate, num_samples, sample_rate, shape="triangle", depth=1.0)
     wt_pos = ((pos_lfo + 1.0) * 0.5).astype(np.float32)
-    layer1 = wt_osc1.render(freq, num_samples, position=wt_pos)
+    layer1 = wt_osc1.render(freq * float(np.mean(drift1)), num_samples, position=wt_pos)
 
     # --- Layer 2: Detuned wavetable copy for thickness ---
     wt_osc2 = WavetableOscillator(wt, sample_rate=sample_rate)
@@ -863,7 +922,7 @@ def render_dark_pad(
     # Slightly different morph rate for decorrelation
     pos_lfo2, _ = render_lfo(morph_rate * 1.3, num_samples, sample_rate, shape="sine", depth=1.0)
     wt_pos2 = ((pos_lfo2 + 1.0) * 0.5 * 0.8 + 0.1).astype(np.float32)
-    layer2 = wt_osc2.render(freq * detune_ratio, num_samples, position=wt_pos2)
+    layer2 = wt_osc2.render(freq * detune_ratio * float(np.mean(drift2)), num_samples, position=wt_pos2)
 
     # --- Layer 3: Sub sine for weight ---
     sub, _ = render_sine(freq, num_samples, sample_rate)
@@ -901,22 +960,20 @@ def render_dark_pad(
 
     enveloped = saturated.astype(np.float64) * amp_env
 
-    # Chorus for stereo width (collapse to mono)
+    # Chorus for stereo width — keep stereo output (2, N)
     chorus = Chorus(sample_rate, num_voices=4, rate_hz=0.4, depth_ms=4.0, delay_ms=8.0, mix=0.35)
     stereo = chorus.process(enveloped.astype(np.float32))
-    mono = (stereo[0].astype(np.float64) + stereo[1].astype(np.float64)) * 0.5
 
-    # Plate reverb for atmosphere
+    # Plate reverb for atmosphere (stereo processing)
     reverb = PlateReverb(sample_rate, decay=reverb_decay, damping=0.6, mix=0.30)
-    mono_f32 = mono.astype(np.float32)
-    wet = reverb.process(mono_f32)
+    stereo = reverb.process_stereo(stereo)
 
     # Normalise
-    peak = np.max(np.abs(wet))
+    peak = np.max(np.abs(stereo))
     if peak > 0.0:
-        wet = wet / peak
+        stereo = stereo / peak
 
-    return wet.astype(np.float32)
+    return stereo.astype(np.float32)
 
 
 # ---------------------------------------------------------------------------
@@ -1000,9 +1057,12 @@ def render_pluck(
         + fm_shaped * 0.25
     )
 
-    # --- Filter envelope ---
-    cutoff_peak = 2000.0 + 8000.0 * brightness
-    cutoff_floor = 300.0 + 400.0 * brightness
+    # --- Filter envelope (with key-tracking) ---
+    # Scale cutoff relative to note frequency so high notes stay bright
+    # and low notes don't get too bright
+    base_peak = 2000.0 + 8000.0 * brightness
+    cutoff_peak = max(base_peak, freq * 8.0)
+    cutoff_floor = max(300.0 + 400.0 * brightness, freq * 2.0)
     filt_decay_samp = max(1, int(decay_ms * 0.8 * sample_rate / 1000.0))
 
     cutoff_env = np.full(num_samples, cutoff_floor, dtype=np.float64)
@@ -1255,12 +1315,15 @@ def render_proghouse_pluck(
     )
     src = audio.astype(np.float64)
 
-    # --- Filter envelope: fast exponential decay ---
+    # --- Filter envelope: fast exponential decay (with key-tracking) ---
+    # Scale filter cutoff relative to note frequency
+    eff_peak = max(filter_peak_hz, freq * 8.0)
+    eff_floor = max(filter_floor_hz, freq * 2.0)
     decay_samples = max(1, int(filter_decay_ms * sample_rate / 1000.0))
-    cutoff_env = np.full(num_samples, filter_floor_hz, dtype=np.float64)
+    cutoff_env = np.full(num_samples, eff_floor, dtype=np.float64)
     dec_end = min(decay_samples, num_samples)
     t = np.linspace(0.0, 1.0, dec_end, dtype=np.float64)
-    cutoff_env[:dec_end] = filter_floor_hz + (filter_peak_hz - filter_floor_hz) * np.exp(-5.0 * t)
+    cutoff_env[:dec_end] = eff_floor + (eff_peak - eff_floor) * np.exp(-5.0 * t)
 
     # --- SVFilter lowpass with per-sample cutoff ---
     svf = SVFilter(sample_rate)

@@ -20,7 +20,7 @@ const GENERATORS_BY_TYPE: Record<string, string[]> = {
   melody: [
     "dark_trap_melody", "saint_jhn_melody", "dark_arp", "minimal_melody",
     "pluck_arp", "chord_stab", "evolving_melody",
-    "prog_lead", "sustained_lead", "call_response", "silence",
+    "prog_lead", "sustained_lead", "call_response", "strobe_lead", "silence",
   ],
   pad: ["dark_chords", "pad_progression", "silence"],
   fx: ["noise_riser", "silence"],
@@ -307,9 +307,44 @@ export default function PatternInspector() {
           <Select
             label="Patch"
             value={String(pattern.params.patch_override ?? "(default)")}
-            choices={["(default)", "reese", "wobble", "growl", "screech", "talking_bass", "sub_heavy", "808"]}
+            choices={["(default)", "reese", "sub_heavy", "808"]}
             onChange={(v) => handleParamChange("patch_override", v === "(default)" ? undefined : v)}
           />
+        )}
+        {pattern && currentGen !== "silence" && (
+          <div style={{ display: "flex", gap: 8, alignItems: "flex-end", flexWrap: "wrap" }}>
+            <label style={{ fontSize: "0.65rem", color: "var(--text-secondary)" }}>
+              <span style={{ display: "block", marginBottom: 2 }}>Sample WAV</span>
+              <input
+                type="text"
+                placeholder="Path to .wav"
+                value={String(pattern.params.sample_path ?? "")}
+                onChange={(e) => handleParamChange("sample_path", e.target.value || undefined)}
+                style={{
+                  background: "var(--bg-primary)",
+                  border: "1px solid var(--border)",
+                  borderRadius: 4,
+                  color: "var(--text-primary)",
+                  padding: "3px 6px",
+                  fontSize: "0.65rem",
+                  width: 180,
+                }}
+              />
+            </label>
+            <Knob
+              label="Root Note"
+              value={Number(pattern.params.sample_root_note ?? 60)}
+              min={0}
+              max={127}
+              step={1}
+              onChange={(v) => handleParamChange("sample_root_note", Math.round(v))}
+            />
+            {Boolean(pattern.params.sample_path) && (
+              <span style={{ fontSize: "0.6rem", color: "var(--text-secondary)", alignSelf: "center", maxWidth: 180 }}>
+                Plays sample instead of synthesis. Root = MIDI note of original pitch.
+              </span>
+            )}
+          </div>
         )}
         {paramDefs.map((p) => {
           const val = pattern?.params[p.key] ?? p.default;

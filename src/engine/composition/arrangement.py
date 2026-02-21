@@ -525,6 +525,151 @@ def render_impact(
     return output.astype(np.float32)
 
 
+def render_pitch_riser(
+    duration_beats: float,
+    config: EngineConfig,
+    start_freq: float = 60.0,
+    end_freq: float = 400.0,
+) -> AudioArray:
+    """Render a sine-based pitch riser that sweeps upward.
+
+    Exponential pitch sweep from *start_freq* to *end_freq* with quadratic
+    amplitude crescendo.  Layered on top of the noise riser for extra
+    tension before a drop.
+
+    Parameters
+    ----------
+    duration_beats:
+        Length of the riser in beats.
+    config:
+        Engine configuration for sample rate and BPM.
+    start_freq:
+        Starting frequency in Hz.
+    end_freq:
+        Ending frequency in Hz.
+
+    Returns
+    -------
+    AudioArray
+        Mono float32 array with the rendered pitch riser.
+    """
+    num_samples = int(round(duration_beats * config.samples_per_beat))
+    if num_samples <= 0:
+        return np.empty(0, dtype=np.float32)
+
+    sr = config.sample_rate
+    t = np.linspace(0.0, 1.0, num_samples, dtype=np.float64)
+
+    # Exponential frequency sweep
+    freq_sweep = start_freq * np.power(end_freq / start_freq, t)
+
+    # Phase accumulation for smooth pitch sweep
+    phase = np.cumsum(freq_sweep / sr)
+    output = np.sin(2.0 * np.pi * phase)
+
+    # Quadratic amplitude crescendo (same curve as noise riser)
+    amplitude = np.power(t, 2.0)
+    output *= amplitude
+
+    # Normalise peak to [-1, 1].
+    peak = np.max(np.abs(output))
+    if peak > 0.0:
+        output /= peak
+
+    return output.astype(np.float32)
+
+
+def render_downlifter(
+    duration_beats: float,
+    config: EngineConfig,
+    start_freq: float = 6000.0,
+    end_freq: float = 200.0,
+) -> AudioArray:
+    """Render a downlifter — reverse of a riser, placed at drop start.
+
+    White noise through a resonant bandpass sweeping from *start_freq*
+    down to *end_freq* with a decrescendo envelope.
+
+    Parameters
+    ----------
+    duration_beats:
+        Length of the downlifter in beats (typically 2-4 beats).
+    config:
+        Engine configuration for sample rate and BPM.
+    start_freq:
+        Starting centre frequency in Hz (high).
+    end_freq:
+        Ending centre frequency in Hz (low).
+
+    Returns
+    -------
+    AudioArray
+        Mono float32 array with the rendered downlifter.
+    """
+    num_samples = int(round(duration_beats * config.samples_per_beat))
+    if num_samples <= 0:
+        return np.empty(0, dtype=np.float32)
+
+    sr = config.sample_rate
+
+    # White noise source
+    noise = render_white_noise(num_samples)
+
+    # Frequency sweep from start_freq down to end_freq (exponential)
+    t = np.linspace(0.0, 1.0, num_samples, dtype=np.float64)
+    freq_sweep = start_freq * np.power(end_freq / start_freq, t)
+
+    # Bandpass filter via biquad, same per-block approach as render_riser
+    block_size = max(1, sr // 100)  # ~10 ms blocks
+    q = 4.0
+    output = np.zeros(num_samples, dtype=np.float64)
+
+    x1 = x2 = y1 = y2 = 0.0
+
+    for start in range(0, num_samples, block_size):
+        end = min(start + block_size, num_samples)
+        mid = (start + end) // 2
+        fc = float(freq_sweep[mid])
+        fc = max(20.0, min(fc, sr * 0.45))
+        omega = 2.0 * math.pi * fc / sr
+        sin_w = math.sin(omega)
+        cos_w = math.cos(omega)
+        alpha = sin_w / (2.0 * q)
+
+        b0 = alpha
+        b1 = 0.0
+        b2 = -alpha
+        a0 = 1.0 + alpha
+        a1 = -2.0 * cos_w
+        a2 = 1.0 - alpha
+
+        b0 /= a0
+        b1 /= a0
+        b2 /= a0
+        a1 /= a0
+        a2 /= a0
+
+        for i in range(start, end):
+            x0 = float(noise[i])
+            y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+            x2 = x1
+            x1 = x0
+            y2 = y1
+            y1 = y0
+            output[i] = y0
+
+    # Decrescendo: (1-t)**1.5
+    amplitude = np.power(1.0 - t, 1.5)
+    output *= amplitude
+
+    # Normalise
+    peak = np.max(np.abs(output))
+    if peak > 0.0:
+        output /= peak
+
+    return output.astype(np.float32)
+
+
 def render_fill(
     duration_beats: float,
     config: EngineConfig,

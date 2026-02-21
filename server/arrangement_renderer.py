@@ -16,7 +16,9 @@ from engine.composition.arrangement import (
     Section,
     SectionType,
     Transition,
+    render_downlifter,
     render_impact,
+    render_pitch_riser,
     render_riser,
 )
 from engine.core.config import EngineConfig
@@ -26,7 +28,15 @@ from engine.effects.spatial import Chorus, PlateReverb, StereoDelay, StereoWiden
 from engine.mixing.mixer import mono_below
 from engine.synthesis.drums import create_heavy_kit, create_sample_kit
 from engine.synthesis.oscillators import midi_to_hz, render_fm, render_sine
-from engine.synthesis.patches import render_growl, render_screech, render_talking_bass, render_wobble
+from engine.synthesis.patch_registry import PatchEntry, PatchRegistry
+from engine.synthesis.sample_instrument import SampleInstrument
+from engine.synthesis.sample_player import SamplePlayer
+from engine.synthesis.patches import (
+    render_dark_lead, render_dark_pad, render_growl, render_pluck,
+    render_proghouse_bass, render_proghouse_pad, render_proghouse_pluck,
+    render_reese as render_reese_hq, render_screech, render_talking_bass,
+    render_wobble,
+)
 from engine.synthesis.trap808 import preset_dark_trap, preset_sub_heavy
 from engine.synthesis.wavetable import WavetableOscillator, wt_basic, wt_warm
 
@@ -66,10 +76,10 @@ class RenderResult:
 def _sidechain_compress(
     audio: np.ndarray,
     trigger: np.ndarray,
-    threshold: float = 0.3,
-    ratio: float = 6.0,
+    threshold: float = 0.5,
+    ratio: float = 3.0,
     attack_samples: int = 44,
-    release_samples: int = 4410,
+    release_samples: int = 6615,
 ) -> np.ndarray:
     """Apply sidechain compression to *audio* triggered by *trigger* (kick).
 
@@ -99,11 +109,15 @@ def _sidechain_compress(
         env[s:e] = np.linspace(prev, level, e - s)
         prev = level
 
+    # Smooth envelope to remove block-boundary staircase artifacts
+    from scipy.ndimage import gaussian_filter1d
+    env = gaussian_filter1d(env, sigma=block_size * 0.5)
+
     # Gain reduction (vectorized)
     gain = np.ones_like(env)
     above = env > threshold
     gain[above] = (threshold + (env[above] - threshold) / ratio) / (env[above] + 1e-10)
-    gain = np.clip(gain, 0.05, 1.0)
+    gain = np.clip(gain, 0.35, 1.0)
 
     if audio.ndim == 2:
         n = min(audio.shape[1], len(gain))
@@ -115,6 +129,17 @@ def _sidechain_compress(
         out = audio.copy().astype(np.float64)
         out[:n] *= gain[:n]
         return out
+
+
+def _normalize_track(audio: np.ndarray, target_peak: float = 0.5) -> np.ndarray:
+    """Peak-normalize a track to *target_peak* (-6 dBFS at 0.5).
+
+    Ensures consistent levels entering the mix regardless of patch loudness.
+    """
+    peak = np.max(np.abs(audio))
+    if peak < 1e-8:
+        return audio
+    return audio * (target_peak / peak)
 
 
 # ---------------------------------------------------------------------------
@@ -327,6 +352,71 @@ def _fast_render_supersaw_stab(notes: list[Note], total_samples: int,
     return out.astype(np.float32)
 
 
+def _fast_render_strobe_lead(notes: list[Note], total_samples: int,
+                              sr: int, bpm: float) -> np.ndarray:
+    """Strobe lead: 5-voice supersaw with quarter-note synced filter LFO.
+
+    Mid-width unison (15 cents) with slow LP filter sweep — the pulsing
+    'Strobe' lead sound.  Held notes, not pluck.
+    """
+    from scipy.signal import sosfilt, sosfilt_zi
+
+    out = np.zeros(total_samples, dtype=np.float64)
+    beats_to_sec = 60.0 / bpm
+    lfo_rate = bpm / 60.0 / 4.0  # 1/4 note sync
+
+    for note in notes:
+        start = int(note.start * beats_to_sec * sr)
+        dur_samp = int(note.duration * beats_to_sec * sr)
+        if start >= total_samples or dur_samp <= 0:
+            continue
+
+        freq = midi_to_hz(note.pitch)
+        raw = _render_supersaw(freq, dur_samp, sr,
+                               num_voices=5, detune_cents=15.0)
+
+        # Chunked LP filter with LFO-modulated cutoff (1200-5000 Hz), Q=2.5
+        chunk_sz = max(int(0.015 * sr), 256)
+        n_chunks = max(1, (dur_samp + chunk_sz - 1) // chunk_sz)
+        filtered = np.zeros(dur_samp, dtype=np.float64)
+        raw64 = raw.astype(np.float64)
+        init_sos = _biquad_lp_sos(3100.0, sr, Q=2.5)
+        zi = sosfilt_zi(init_sos) * raw64[0]
+
+        for ci in range(n_chunks):
+            s = ci * chunk_sz
+            e = min(s + chunk_sz, dur_samp)
+            t = (start + s) / sr  # absolute time for LFO phase
+            lfo = np.sin(2.0 * np.pi * lfo_rate * t)
+            cutoff = 3100.0 + 1900.0 * lfo  # sweeps 1200-5000 Hz
+            cutoff = np.clip(cutoff, 50, sr * 0.45)
+            sos = _biquad_lp_sos(cutoff, sr, Q=2.5)
+            filtered[s:e], zi = sosfilt(sos, raw64[s:e], zi=zi)
+
+        # ADSR: 10ms attack, sustain=0.9, 200ms release
+        att = max(1, int(0.010 * sr))
+        rel = min(int(0.200 * sr), dur_samp)
+        env = np.full(dur_samp, 0.9, dtype=np.float64)
+        env[:att] = np.linspace(0, 1.0, att)
+        if att < dur_samp:
+            # Brief decay to sustain level
+            decay_end = min(att + max(1, int(0.02 * sr)), dur_samp)
+            env[att:decay_end] = np.linspace(1.0, 0.9, decay_end - att)
+        if rel > 0 and dur_samp > rel:
+            env[-rel:] = np.linspace(0.9, 0, rel)
+
+        filtered *= env * (note.velocity / 127.0)
+        end = min(start + dur_samp, total_samples)
+        out[start:end] += filtered[:end - start]
+
+    # Soft-limit
+    peak = np.max(np.abs(out))
+    if peak > 1.0:
+        out = np.tanh(out / peak * 1.5) / np.tanh(1.5)
+
+    return out.astype(np.float32)
+
+
 def _fast_render_mau5_pluck(notes: list[Note], total_samples: int,
                             sr: int, bpm: float) -> np.ndarray:
     """Deadmau5-style pluck: resonant filter with envelope tracking.
@@ -410,7 +500,7 @@ def _fast_render_reese(notes: list[Note], total_samples: int,
         saw2 = 2.0 * ((freq * 0.995 * t) % 1.0) - 1.0
         mid_raw = saw1 + saw2
         # Soft clip (tanh saturation) — adds harmonics
-        mid = np.tanh(mid_raw * 2.0) * 0.35
+        mid = np.tanh(mid_raw * 1.2) * 0.25
         # Bandpass the mid: keep 80-500 Hz to avoid muddying the sub
         from scipy.signal import butter, sosfilt
         if freq < sr * 0.4:
@@ -437,12 +527,15 @@ def _fast_render_reese(notes: list[Note], total_samples: int,
     return out.astype(np.float32)
 
 
-def _fast_render_wobble(notes: list[Note], total_samples: int,
-                        sr: int, bpm: float) -> np.ndarray:
-    """Wobble bass: clean sub sine + LFO-modulated wobble mid layer.
+def _render_bass_with_sub(
+    notes: list[Note], total_samples: int, sr: int, bpm: float,
+    patch_fn, sub_level: float = 0.6, mid_level: float = 0.4,
+) -> np.ndarray:
+    """Render bass with clean sub sine + patch-generated mid layer.
 
-    Sub layer gives the deep weight (like reese bass), wobble layer
-    provides the Bassnectar filter movement on top.
+    All bass patches share this structure: a clean sine sub for weight,
+    plus a filtered/modulated mid layer for character.  *patch_fn* is
+    called as ``patch_fn(freq, dur_samp, sr)`` and returns mono audio.
     """
     out = np.zeros(total_samples, dtype=np.float64)
     beats_to_sec = 60.0 / bpm
@@ -456,13 +549,13 @@ def _fast_render_wobble(notes: list[Note], total_samples: int,
         freq = midi_to_hz(note.pitch)
         t = np.arange(dur_samp, dtype=np.float64) / sr
 
-        # Sub layer: clean sine for deep weight
-        sub = np.sin(2.0 * np.pi * freq * t) * 0.65
+        # Sub layer: clean sine
+        sub = np.sin(2.0 * np.pi * freq * t) * sub_level
 
-        # Mid layer: wobble-filtered supersaw for movement
-        wobble = render_wobble(freq, dur_samp, sr).astype(np.float64) * 0.4
+        # Mid layer: patch-specific character
+        mid = patch_fn(freq, dur_samp, sr).astype(np.float64) * mid_level
 
-        mixed = sub + wobble
+        mixed = sub + mid
 
         # Velocity envelope
         att = max(1, int(0.005 * sr))
@@ -477,130 +570,97 @@ def _fast_render_wobble(notes: list[Note], total_samples: int,
         out[start:end] += mixed[:end - start]
 
     return out.astype(np.float32)
+
+
+def _fast_render_wobble(notes: list[Note], total_samples: int,
+                        sr: int, bpm: float) -> np.ndarray:
+    """Wobble bass: clean sub sine + LFO-modulated wobble mid layer."""
+    return _render_bass_with_sub(notes, total_samples, sr, bpm,
+                                 render_wobble, sub_level=0.65, mid_level=0.4)
 
 
 def _fast_render_growl(notes: list[Note], total_samples: int,
                        sr: int, bpm: float) -> np.ndarray:
-    """Growl bass: clean sub sine + formant-filtered growl mid layer.
-
-    Sub layer gives deep weight, growl layer provides the aggressive
-    yah-wah formant character on top.
-    """
-    out = np.zeros(total_samples, dtype=np.float64)
-    beats_to_sec = 60.0 / bpm
-
-    for note in notes:
-        start = int(note.start * beats_to_sec * sr)
-        dur_samp = int(note.duration * beats_to_sec * sr)
-        if start >= total_samples or dur_samp <= 0:
-            continue
-
-        freq = midi_to_hz(note.pitch)
-        t = np.arange(dur_samp, dtype=np.float64) / sr
-
-        # Sub layer: clean sine for deep weight
-        sub = np.sin(2.0 * np.pi * freq * t) * 0.6
-
-        # Mid layer: formant growl for aggression
-        growl = render_growl(freq, dur_samp, sr).astype(np.float64) * 0.45
-
-        mixed = sub + growl
-
-        # Velocity envelope
-        att = max(1, int(0.005 * sr))
-        rel = min(int(0.03 * sr), dur_samp)
-        env = np.ones(dur_samp, dtype=np.float64)
-        env[:att] = np.linspace(0, 1, att)
-        if rel > 0 and dur_samp > rel:
-            env[-rel:] = np.linspace(1, 0, rel)
-
-        mixed *= env * (note.velocity / 127.0)
-        end = min(start + dur_samp, total_samples)
-        out[start:end] += mixed[:end - start]
-
-    return out.astype(np.float32)
+    """Growl bass: clean sub sine + formant-filtered growl mid layer."""
+    return _render_bass_with_sub(notes, total_samples, sr, bpm,
+                                 render_growl, sub_level=0.6, mid_level=0.45)
 
 
 def _fast_render_screech(notes: list[Note], total_samples: int,
                          sr: int, bpm: float) -> np.ndarray:
-    """Screech bass: clean sub sine + FM screech mid layer.
-
-    Sub layer gives deep weight, screech layer provides aggressive
-    FM-synthesis character on top.
-    """
-    out = np.zeros(total_samples, dtype=np.float64)
-    beats_to_sec = 60.0 / bpm
-
-    for note in notes:
-        start = int(note.start * beats_to_sec * sr)
-        dur_samp = int(note.duration * beats_to_sec * sr)
-        if start >= total_samples or dur_samp <= 0:
-            continue
-
-        freq = midi_to_hz(note.pitch)
-        t = np.arange(dur_samp, dtype=np.float64) / sr
-
-        # Sub layer: clean sine for deep weight
-        sub = np.sin(2.0 * np.pi * freq * t) * 0.6
-
-        # Mid layer: FM screech for aggression
-        screech = render_screech(freq, dur_samp, sr).astype(np.float64) * 0.4
-
-        mixed = sub + screech
-
-        # Velocity envelope
-        att = max(1, int(0.005 * sr))
-        rel = min(int(0.03 * sr), dur_samp)
-        env = np.ones(dur_samp, dtype=np.float64)
-        env[:att] = np.linspace(0, 1, att)
-        if rel > 0 and dur_samp > rel:
-            env[-rel:] = np.linspace(1, 0, rel)
-
-        mixed *= env * (note.velocity / 127.0)
-        end = min(start + dur_samp, total_samples)
-        out[start:end] += mixed[:end - start]
-
-    return out.astype(np.float32)
+    """Screech bass: clean sub sine + FM screech mid layer."""
+    return _render_bass_with_sub(notes, total_samples, sr, bpm,
+                                 render_screech, sub_level=0.6, mid_level=0.4)
 
 
 def _fast_render_talking_bass(notes: list[Note], total_samples: int,
                               sr: int, bpm: float) -> np.ndarray:
-    """Talking bass: clean sub sine + formant-morphing mid layer.
+    """Talking bass: clean sub sine + formant-morphing mid layer."""
+    return _render_bass_with_sub(notes, total_samples, sr, bpm,
+                                 render_talking_bass, sub_level=0.6, mid_level=0.4)
 
-    Sub layer gives deep weight, talking layer provides the vowel-morphing
-    "wah" character on top.
+
+# ---------------------------------------------------------------------------
+# Sample-based track renderer — plays WAV samples with per-note pitch shift
+# ---------------------------------------------------------------------------
+
+_SAMPLE_CACHE: dict[str, SamplePlayer] = {}
+_INSTRUMENT_CACHE: dict[str, SampleInstrument] = {}
+
+
+def _get_sample_player(file_path: str, root_note: int = 60) -> SamplePlayer:
+    key = f"{file_path}:{root_note}"
+    if key not in _SAMPLE_CACHE:
+        _SAMPLE_CACHE[key] = SamplePlayer(Path(file_path), root_note=root_note)
+    return _SAMPLE_CACHE[key]
+
+
+def _get_instrument(dir_path: str, sr: int) -> SampleInstrument:
+    """Get or create a cached SampleInstrument from a directory."""
+    key = f"{dir_path}:{sr}"
+    if key not in _INSTRUMENT_CACHE:
+        _INSTRUMENT_CACHE[key] = SampleInstrument.from_directory(dir_path, sr)
+    return _INSTRUMENT_CACHE[key]
+
+
+def _render_sample_track(
+    sample_path: str, sample_root_note: int,
+    notes: list[Note], total_samples: int, sr: int, bpm: float,
+) -> np.ndarray:
+    """Render notes using a WAV sample or SampleInstrument.
+
+    If *sample_path* points to a directory with ``instrument.json``,
+    loads a :class:`SampleInstrument` for multisampled playback.
+    Otherwise falls back to single-sample :class:`SamplePlayer`.
+
+    Each note renders into the remaining buffer space so the sample's
+    full natural decay rings out — never truncated to note duration.
     """
+    p = Path(sample_path)
+
+    # Auto-detect instrument directory
+    if p.is_dir() and (p / "instrument.json").exists():
+        inst = _get_instrument(sample_path, sr)
+        return inst.render_pattern(notes, total_samples, bpm)
+
+    player = _get_sample_player(sample_path, sample_root_note)
     out = np.zeros(total_samples, dtype=np.float64)
     beats_to_sec = 60.0 / bpm
-
     for note in notes:
         start = int(note.start * beats_to_sec * sr)
-        dur_samp = int(note.duration * beats_to_sec * sr)
-        if start >= total_samples or dur_samp <= 0:
+        if start >= total_samples:
             continue
+        pitch_shift = note.pitch - sample_root_note
+        # Render into all remaining buffer — SamplePlayer zero-pads past
+        # the sample's natural length, so the instrument rings out fully.
+        remaining = total_samples - start
+        audio = player.render(remaining, sr, pitch_shift, note.velocity)
+        out[start:start + len(audio)] += audio.astype(np.float64)
 
-        freq = midi_to_hz(note.pitch)
-        t = np.arange(dur_samp, dtype=np.float64) / sr
-
-        # Sub layer: clean sine for deep weight
-        sub = np.sin(2.0 * np.pi * freq * t) * 0.6
-
-        # Mid layer: formant-morphing talking bass
-        talk = render_talking_bass(freq, dur_samp, sr).astype(np.float64) * 0.4
-
-        mixed = sub + talk
-
-        # Velocity envelope
-        att = max(1, int(0.005 * sr))
-        rel = min(int(0.03 * sr), dur_samp)
-        env = np.ones(dur_samp, dtype=np.float64)
-        env[:att] = np.linspace(0, 1, att)
-        if rel > 0 and dur_samp > rel:
-            env[-rel:] = np.linspace(1, 0, rel)
-
-        mixed *= env * (note.velocity / 127.0)
-        end = min(start + dur_samp, total_samples)
-        out[start:end] += mixed[:end - start]
+    # Soft-limit overlapping notes
+    peak = np.max(np.abs(out))
+    if peak > 1.0:
+        out = np.tanh(out / peak * 1.5) / np.tanh(1.5)
 
     return out.astype(np.float32)
 
@@ -728,6 +788,11 @@ def _fast_render_pad(notes: list[Note], total_samples: int, sr: int,
         end = min(start + dur_samp, total_samples)
         out[start:end] += tone[:end - start]
 
+    # Soft-limit overlapping chord notes to prevent clipping
+    peak = np.max(np.abs(out))
+    if peak > 1.0:
+        out = np.tanh(out / peak * 1.5) / np.tanh(1.5)
+
     return out.astype(np.float32)
 
 
@@ -760,6 +825,11 @@ def _fast_render_melody(notes: list[Note], total_samples: int, sr: int,
         tone *= note.velocity / 127.0
         end = min(start + dur_samp, total_samples)
         out[start:end] += tone[:end - start]
+
+    # Soft-limit overlapping notes to prevent clipping
+    peak = np.max(np.abs(out))
+    if peak > 1.0:
+        out = np.tanh(out / peak * 1.5) / np.tanh(1.5)
 
     return out.astype(np.float32)
 
@@ -867,34 +937,204 @@ def _fast_render_pluck_arp(notes: list[Note], total_samples: int, sr: int,
     return out.astype(np.float32)
 
 
+# ---------------------------------------------------------------------------
+# High-quality per-note renderer using patches.py (full render path)
+# ---------------------------------------------------------------------------
+
+def _hq_render_notes(
+    notes: list[Note], total_samples: int, sr: int, bpm: float,
+    patch_fn, stereo: bool = False,
+) -> np.ndarray:
+    """Render notes using a patches.py function for full-quality output.
+
+    *patch_fn* is called as ``patch_fn(freq, dur_samp, sr)`` and returns
+    mono or stereo audio.  Used for ``fast=False`` full renders.
+    """
+    out = np.zeros(total_samples, dtype=np.float64)
+    beats_to_sec = 60.0 / bpm
+
+    for note in notes:
+        start = int(note.start * beats_to_sec * sr)
+        dur_samp = int(note.duration * beats_to_sec * sr)
+        if start >= total_samples or dur_samp <= 0:
+            continue
+
+        freq = midi_to_hz(note.pitch)
+        audio = patch_fn(freq, dur_samp, sr)
+
+        # Handle stereo patches — mix to mono for the track buffer
+        if hasattr(audio, 'ndim') and audio.ndim == 2:
+            audio = (audio[0].astype(np.float64) + audio[1].astype(np.float64)) * 0.5
+
+        audio = audio.astype(np.float64) * (note.velocity / 127.0)
+        end = min(start + dur_samp, total_samples)
+        out[start:end] += audio[:end - start]
+
+    peak = np.max(np.abs(out))
+    if peak > 1.0:
+        out = np.tanh(out / peak * 1.5) / np.tanh(1.5)
+
+    return out.astype(np.float32)
+
+
+# ---------------------------------------------------------------------------
+# Patch registry — single source of truth for patch dispatch
+# ---------------------------------------------------------------------------
+
+_REGISTRY = PatchRegistry()
+
+
+def _register_patches() -> None:
+    """Populate the global patch registry with all known patches."""
+    # -- Bass patches --
+    _REGISTRY.register(PatchEntry(
+        name="reese", track_type="bass",
+        fast_fn=_fast_render_reese,
+        hq_fn=lambda notes, total_samples, sr, bpm: _render_bass_with_sub(
+            notes, total_samples, sr, bpm,
+            render_reese_hq, sub_level=0.5, mid_level=0.5),
+        tags=frozenset({"sub", "detuned"}),
+    ))
+    _REGISTRY.register(PatchEntry(
+        name="wobble", track_type="bass",
+        fast_fn=_fast_render_wobble,
+        tags=frozenset({"sub", "modulated"}),
+    ))
+    _REGISTRY.register(PatchEntry(
+        name="growl", track_type="bass",
+        fast_fn=_fast_render_growl,
+        tags=frozenset({"sub", "formant"}),
+    ))
+    _REGISTRY.register(PatchEntry(
+        name="screech", track_type="bass",
+        fast_fn=_fast_render_screech,
+        tags=frozenset({"sub", "fm"}),
+    ))
+    _REGISTRY.register(PatchEntry(
+        name="talking_bass", track_type="bass",
+        fast_fn=_fast_render_talking_bass,
+        tags=frozenset({"sub", "formant"}),
+    ))
+    _REGISTRY.register(PatchEntry(
+        name="proghouse_bass", track_type="bass",
+        hq_fn=lambda notes, total_samples, sr, bpm: _hq_render_notes(
+            notes, total_samples, sr, bpm, render_proghouse_bass),
+        tags=frozenset({"sub", "progressive"}),
+    ))
+
+    # -- Melody patches --
+    _REGISTRY.register(PatchEntry(
+        name="arp", track_type="melody",
+        fast_fn=_fast_render_pluck_arp,
+        tags=frozenset({"pluck", "rhythmic"}),
+    ))
+    _REGISTRY.register(PatchEntry(
+        name="mau5_pluck", track_type="melody",
+        fast_fn=_fast_render_mau5_pluck,
+        hq_fn=lambda notes, total_samples, sr, bpm: _hq_render_notes(
+            notes, total_samples, sr, bpm, render_proghouse_pluck),
+        tags=frozenset({"pluck", "resonant"}),
+    ))
+    _REGISTRY.register(PatchEntry(
+        name="strobe_lead", track_type="melody",
+        fast_fn=_fast_render_strobe_lead,
+        tags=frozenset({"lead", "supersaw"}),
+    ))
+    _REGISTRY.register(PatchEntry(
+        name="stab", track_type="melody",
+        fast_fn=_fast_render_supersaw_stab,
+        tags=frozenset({"chord", "punchy"}),
+    ))
+    _REGISTRY.register(PatchEntry(
+        name="pluck", track_type="melody",
+        fast_fn=lambda notes, total_samples, sr, bpm: _fast_render_melody(
+            notes, total_samples, sr, bpm, timbre="pluck"),
+        hq_fn=lambda notes, total_samples, sr, bpm: _hq_render_notes(
+            notes, total_samples, sr, bpm, render_pluck),
+        tags=frozenset({"pluck"}),
+    ))
+    _REGISTRY.register(PatchEntry(
+        name="dark_lead", track_type="melody",
+        fast_fn=lambda notes, total_samples, sr, bpm: _fast_render_melody(
+            notes, total_samples, sr, bpm, timbre="lead"),
+        hq_fn=lambda notes, total_samples, sr, bpm: _hq_render_notes(
+            notes, total_samples, sr, bpm, render_dark_lead),
+        tags=frozenset({"lead", "dark"}),
+    ))
+    _REGISTRY.register(PatchEntry(
+        name="lead", track_type="melody",
+        fast_fn=lambda notes, total_samples, sr, bpm: _fast_render_melody(
+            notes, total_samples, sr, bpm, timbre="lead"),
+        tags=frozenset({"lead"}),
+    ))
+
+    # -- Pad patches --
+    _REGISTRY.register(PatchEntry(
+        name="supersaw", track_type="pad",
+        fast_fn=_fast_render_supersaw_pad,
+        hq_fn=lambda notes, total_samples, sr, bpm: _hq_render_notes(
+            notes, total_samples, sr, bpm,
+            lambda f, n, s: render_proghouse_pad(f, n, s)),
+        stereo=True,
+        tags=frozenset({"supersaw", "progressive"}),
+    ))
+    _REGISTRY.register(PatchEntry(
+        name="dark_pad", track_type="pad",
+        fast_fn=_fast_render_pad,
+        hq_fn=lambda notes, total_samples, sr, bpm: _hq_render_notes(
+            notes, total_samples, sr, bpm, render_dark_pad),
+        stereo=True,
+        tags=frozenset({"warm", "dark"}),
+    ))
+
+    # -- FX patches --
+    _REGISTRY.register(PatchEntry(
+        name="noise_sweep", track_type="fx",
+        fast_fn=_render_noise_sweep,
+        tags=frozenset({"noise", "riser"}),
+    ))
+
+
+_register_patches()
+
+
+def get_patch_registry() -> PatchRegistry:
+    """Return the global patch registry."""
+    return _REGISTRY
+
+
 class ArrangementRenderer:
     def __init__(self) -> None:
         self._pool = ThreadPoolExecutor(max_workers=2)
-        self._kit = None
-        self._kit_sr: int | None = None
-        self._sample_kit = None
-        self._sample_kit_sr: int | None = None
+        self._synth_kit = None
+        self._synth_kit_sr: int | None = None
+        self._kit_cache: dict[str, tuple] = {}  # path -> (kit, sr)
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    def _get_kit(self, sr: int):
-        """Get sample-based kit (preferred) or fall back to synthesis kit."""
-        if SAMPLE_DIR.exists():
-            if self._sample_kit is None or self._sample_kit_sr != sr:
-                try:
-                    self._sample_kit = create_sample_kit(SAMPLE_DIR, sr)
-                    self._sample_kit_sr = sr
-                    log.info("Using sample-based drum kit from %s", SAMPLE_DIR)
-                except Exception as e:
-                    log.warning("Failed to load sample kit, falling back to synthesis: %s", e)
-                    return self._get_synth_kit(sr)
-            return self._sample_kit
+    def _get_kit(self, sr: int, kit_path: str | None = None):
+        """Get sample-based kit from *kit_path* (or default), fall back to synthesis."""
+        sample_dir = Path(kit_path) if kit_path else SAMPLE_DIR
+        cache_key = str(sample_dir)
+
+        if sample_dir.exists():
+            cached = self._kit_cache.get(cache_key)
+            if cached is not None and cached[1] == sr:
+                return cached[0]
+            try:
+                kit = create_sample_kit(sample_dir, sr)
+                self._kit_cache[cache_key] = (kit, sr)
+                log.info("Using sample-based drum kit from %s", sample_dir)
+                return kit
+            except Exception as e:
+                log.warning("Failed to load sample kit from %s, falling back to synthesis: %s", sample_dir, e)
+                return self._get_synth_kit(sr)
         return self._get_synth_kit(sr)
 
     def _get_synth_kit(self, sr: int):
-        if self._kit is None or self._kit_sr != sr:
-            self._kit = create_heavy_kit(sr)
-            self._kit_sr = sr
-        return self._kit
+        if self._synth_kit is None or self._synth_kit_sr != sr:
+            self._synth_kit = create_heavy_kit(sr)
+            self._synth_kit_sr = sr
+        return self._synth_kit
 
     # -- Per-track effects -----------------------------------------------------
 
@@ -1028,12 +1268,13 @@ class ArrangementRenderer:
     # -- Kick extraction for sidechain -----------------------------------------
 
     def _extract_kick_audio(self, notes: list[Note], total_samples: int,
-                            sr: int, bpm: float) -> np.ndarray:
+                            sr: int, bpm: float,
+                            kit_path: str | None = None) -> np.ndarray:
         """Render only kick notes (pitch 35/36) for sidechain trigger."""
         kick_notes = [n for n in notes if n.pitch in (35, 36)]
         if not kick_notes:
             return np.zeros(total_samples, dtype=np.float32)
-        kit = self._get_kit(sr)
+        kit = self._get_kit(sr, kit_path)
         return kit.render_pattern(kick_notes, total_samples, bpm)
 
     # -- Public API ------------------------------------------------------------
@@ -1086,14 +1327,21 @@ class ArrangementRenderer:
 
         notes = generate_pattern(algo, preview_bars, bpm, bpb, global_seed=g.seed)
         effective_patch = algo.params.get("patch_override") or track.patch
+        sp = algo.params.get("sample_path")
+        srn = int(algo.params.get("sample_root_note", 60))
         if not notes:
             # Render silence
             audio = np.zeros(total_samples, dtype=np.float32)
         else:
             audio = self._render_track_audio(track.type, effective_patch, notes,
-                                             total_samples, sr, bpm, fast=True)
+                                             total_samples, sr, bpm, fast=True,
+                                             sample_path=sp, sample_root_note=srn,
+                                             kit_path=g.drum_kit)
             if audio is None:
                 audio = np.zeros(total_samples, dtype=np.float32)
+
+        # Normalize track level before gain staging
+        audio = _normalize_track(audio)
 
         # Apply per-section filter sweep
         cutoff = algo.params.get("cutoff")
@@ -1158,16 +1406,21 @@ class ArrangementRenderer:
                 continue
 
             effective_patch = algo.params.get("patch_override") or track.patch
+            sp = algo.params.get("sample_path")
+            srn = int(algo.params.get("sample_root_note", 60))
             audio = self._render_track_audio(track.type, effective_patch, notes,
-                                             total_samples, sr, bpm, fast=True)
+                                             total_samples, sr, bpm, fast=True,
+                                             sample_path=sp, sample_root_note=srn,
+                                             kit_path=g.drum_kit)
             if audio is None:
                 continue
 
             # Collect kick for sidechain
             if track.type == "drums":
-                kick_audio += self._extract_kick_audio(notes, total_samples, sr, bpm)
+                kick_audio += self._extract_kick_audio(notes, total_samples, sr, bpm,
+                                                       kit_path=g.drum_kit)
 
-            raw_tracks[track_id] = audio
+            raw_tracks[track_id] = _normalize_track(audio)
 
             # Apply per-section filter sweep
             cutoff = algo.params.get("cutoff")
@@ -1184,11 +1437,11 @@ class ArrangementRenderer:
 
             # Sidechain compress bass, pad, melody against kick (Deadmau5 pumping)
             if track.type in ("bass", "pad", "melody") and np.max(np.abs(kick_audio)) > 0.01:
-                sc_ratio = 8.0 if track.type == "bass" else 4.0
+                sc_ratio = 3.0 if track.type == "bass" else 2.0
                 audio = _sidechain_compress(audio, kick_audio,
-                                            threshold=0.20, ratio=sc_ratio,
+                                            threshold=0.5, ratio=sc_ratio,
                                             attack_samples=int(sr * 0.001),
-                                            release_samples=int(sr * 0.10))
+                                            release_samples=int(sr * 0.15))
 
             # Apply per-track FX + pan (fast mode: just panning, no spatial)
             stereo = self._apply_track_fx(audio, track.type, sr, bpm,
@@ -1277,17 +1530,22 @@ class ArrangementRenderer:
             if solo_tracks and track_id not in solo_tracks:
                 continue
 
-            # Check if any section overrides this track's patch
+            # Check if any section overrides this track's patch or uses samples
             overrides = {}
+            sample_overrides: dict[str, tuple[str, int]] = {}
             for rs in recipe.sections:
                 algo = rs.patterns.get(track_id)
                 if algo:
                     po = algo.params.get("patch_override")
                     if po and po != track.patch:
                         overrides[rs.id] = po
+                    sp = algo.params.get("sample_path")
+                    if sp:
+                        srn = int(algo.params.get("sample_root_note", 60))
+                        sample_overrides[rs.id] = (sp, srn)
 
-            if overrides:
-                # Per-section render with varying patches
+            if overrides or sample_overrides:
+                # Per-section render with varying patches / sample sources
                 audio = np.zeros(total_samples, dtype=np.float32)
                 for sec_name, notes in section_patterns.items():
                     entry = section_map.get(sec_name)
@@ -1296,18 +1554,22 @@ class ArrangementRenderer:
                     s, e = entry["start_sample"], entry["end_sample"]
                     sec_samples = e - s
                     eff_patch = overrides.get(sec_name, track.patch)
+                    sec_sp, sec_srn = sample_overrides.get(sec_name, (None, 60))
                     render_fn = self._make_section_render_fn(
-                        track.type, eff_patch, sr, full_mode=True)
+                        track.type, eff_patch, sr, full_mode=True,
+                        sample_path=sec_sp, sample_root_note=sec_srn,
+                        kit_path=g.drum_kit)
                     sec_audio = render_fn(notes, sec_samples, bpm)
                     if sec_audio is not None:
                         n = min(len(sec_audio), sec_samples)
                         audio[s:s + n] += sec_audio[:n]
             else:
                 render_fn = self._make_section_render_fn(track.type, track.patch,
-                                                         sr, full_mode=True)
+                                                         sr, full_mode=True,
+                                                         kit_path=g.drum_kit)
                 audio = render_for_sections(section_map, section_patterns,
                                             render_fn, total_samples, bpm)
-            raw_tracks[track_id] = audio
+            raw_tracks[track_id] = _normalize_track(audio)
 
             # Apply per-section filter sweeps
             for rs in recipe.sections:
@@ -1329,7 +1591,7 @@ class ArrangementRenderer:
                     entry = section_map.get(sec_name)
                     if entry is None:
                         continue
-                    kit = self._get_kit(sr)
+                    kit = self._get_kit(sr, g.drum_kit)
                     sec_samples = entry["end_sample"] - entry["start_sample"]
                     s = entry["start_sample"]
                     k = kit.render_pattern(kick_notes, sec_samples, bpm)
@@ -1344,13 +1606,13 @@ class ArrangementRenderer:
             gain = 10 ** (track.gain_db / 20.0)
             audio = audio * gain
 
-            # Sidechain compress bass, pad, melody against kick (heavy Deadmau5 pump)
+            # Sidechain compress bass, pad, melody against kick (Deadmau5 pumping)
             if track.type in ("bass", "pad", "melody") and np.max(np.abs(kick_audio)) > 0.01:
-                sc_ratio = 8.0 if track.type == "bass" else 4.0
+                sc_ratio = 3.0 if track.type == "bass" else 2.0
                 audio = _sidechain_compress(audio, kick_audio,
-                                            threshold=0.20, ratio=sc_ratio,
+                                            threshold=0.5, ratio=sc_ratio,
                                             attack_samples=int(sr * 0.001),
-                                            release_samples=int(sr * 0.10))
+                                            release_samples=int(sr * 0.15))
 
             # Full effects processing (spatial, reverb, delay, etc.)
             stereo = self._apply_track_fx(audio, track.type, sr, bpm,
@@ -1381,6 +1643,14 @@ class ArrangementRenderer:
                         riser[:end - riser_start] * 0.3,
                     ])
                     mix[:, riser_start:end] += riser_stereo.astype(np.float64)
+                elif rs.transition.type == "pitch_riser":
+                    pr = render_pitch_riser(rs.transition.duration_beats, config)
+                    pr_samples = len(pr)
+                    pr_start = max(0, start_sample - pr_samples)
+                    end = min(pr_start + pr_samples, total_samples)
+                    pr_stereo = pr[:end - pr_start].astype(np.float64) * 0.3
+                    mix[0, pr_start:end] += pr_stereo
+                    mix[1, pr_start:end] += pr_stereo
                 elif rs.transition.type == "impact":
                     impact = render_impact(config)
                     end = min(start_sample + len(impact), total_samples)
@@ -1388,6 +1658,13 @@ class ArrangementRenderer:
                         chunk = impact[:end - start_sample].astype(np.float64) * 0.4
                         mix[0, start_sample:end] += chunk
                         mix[1, start_sample:end] += chunk
+                elif rs.transition.type == "downlifter":
+                    dl = render_downlifter(rs.transition.duration_beats, config)
+                    end = min(start_sample + len(dl), total_samples)
+                    if start_sample < total_samples:
+                        dl_chunk = dl[:end - start_sample].astype(np.float64) * 0.35
+                        mix[0, start_sample:end] += dl_chunk
+                        mix[1, start_sample:end] += dl_chunk
 
         # Master processing
         try:
@@ -1418,72 +1695,69 @@ class ArrangementRenderer:
     def _render_track_audio(
         self, track_type: str, patch: str, notes: list[Note],
         total_samples: int, sr: int, bpm: float, fast: bool = True,
+        sample_path: str | None = None, sample_root_note: int = 60,
+        kit_path: str | None = None,
     ) -> np.ndarray | None:
+        if sample_path:
+            return _render_sample_track(sample_path, sample_root_note, notes,
+                                        total_samples, sr, bpm)
         if track_type == "drums":
-            kit = self._get_kit(sr)
+            kit = self._get_kit(sr, kit_path)
             return kit.render_pattern(notes, total_samples, bpm)
-        elif track_type == "bass":
-            if patch == "reese":
-                return _fast_render_reese(notes, total_samples, sr, bpm)
-            elif patch == "wobble":
-                return _fast_render_wobble(notes, total_samples, sr, bpm)
-            elif patch == "growl":
-                return _fast_render_growl(notes, total_samples, sr, bpm)
-            elif patch == "screech":
-                return _fast_render_screech(notes, total_samples, sr, bpm)
-            elif patch == "talking_bass":
-                return _fast_render_talking_bass(notes, total_samples, sr, bpm)
-            elif patch == "sub_heavy":
+
+        # Registry lookup
+        entry = _REGISTRY.get(track_type, patch)
+        if entry is not None:
+            fn = entry.get_render_fn(fast)
+            if fn is not None:
+                return fn(notes, total_samples, sr, bpm)
+
+        # Fallback for patches not in registry (trap808 presets, default pad)
+        if track_type == "bass":
+            if patch == "sub_heavy":
                 return preset_sub_heavy(sr).render_pattern(notes, total_samples, bpm)
-            bass = preset_dark_trap(sr)
-            return bass.render_pattern(notes, total_samples, bpm)
+            return preset_dark_trap(sr).render_pattern(notes, total_samples, bpm)
         elif track_type == "melody":
-            if patch == "arp":
-                return _fast_render_pluck_arp(notes, total_samples, sr, bpm)
-            if patch == "mau5_pluck":
-                return _fast_render_mau5_pluck(notes, total_samples, sr, bpm)
-            if patch == "stab":
-                return _fast_render_supersaw_stab(notes, total_samples, sr, bpm)
+            # Unknown melody patch — use fast melody with pluck timbre
             timbre = patch if patch in ("pluck", "lead", "sine") else "pluck"
             return _fast_render_melody(notes, total_samples, sr, bpm, timbre=timbre)
         elif track_type == "pad":
-            if patch == "supersaw":
-                return _fast_render_supersaw_pad(notes, total_samples, sr, bpm)
-            # Use fast wavetable render for pads (cached WT, ~50x faster than render_pad)
+            # Default pad
+            if not fast:
+                return _hq_render_notes(notes, total_samples, sr, bpm, render_dark_pad)
             return _fast_render_pad(notes, total_samples, sr, bpm)
         elif track_type == "fx":
             return _render_noise_sweep(notes, total_samples, sr, bpm)
         return None
 
     def _make_section_render_fn(self, track_type: str, patch: str,
-                                sr: int, full_mode: bool = False):
+                                sr: int, full_mode: bool = False,
+                                sample_path: str | None = None,
+                                sample_root_note: int = 60,
+                                kit_path: str | None = None):
         """Return render_fn(notes, num_samples, bpm) for render_for_sections."""
+        if sample_path:
+            def render_sample(notes, num_samples, bpm):
+                return _render_sample_track(sample_path, sample_root_note,
+                                            notes, num_samples, sr, bpm)
+            return render_sample
         if track_type == "drums":
-            kit = self._get_kit(sr)
+            kit = self._get_kit(sr, kit_path)
             def render_drums(notes, num_samples, bpm):
                 return kit.render_pattern(notes, num_samples, bpm)
             return render_drums
-        elif track_type == "bass":
-            if patch == "reese":
-                def render_reese(notes, num_samples, bpm):
-                    return _fast_render_reese(notes, num_samples, sr, bpm)
-                return render_reese
-            if patch == "wobble":
-                def render_wobble_fn(notes, num_samples, bpm):
-                    return _fast_render_wobble(notes, num_samples, sr, bpm)
-                return render_wobble_fn
-            if patch == "growl":
-                def render_growl_fn(notes, num_samples, bpm):
-                    return _fast_render_growl(notes, num_samples, sr, bpm)
-                return render_growl_fn
-            if patch == "screech":
-                def render_screech_fn(notes, num_samples, bpm):
-                    return _fast_render_screech(notes, num_samples, sr, bpm)
-                return render_screech_fn
-            if patch == "talking_bass":
-                def render_talking_fn(notes, num_samples, bpm):
-                    return _fast_render_talking_bass(notes, num_samples, sr, bpm)
-                return render_talking_fn
+
+        # Registry lookup
+        entry = _REGISTRY.get(track_type, patch)
+        if entry is not None:
+            fn = entry.get_render_fn(fast=not full_mode)
+            if fn is not None:
+                def render_from_registry(notes, num_samples, bpm, _fn=fn):
+                    return _fn(notes, num_samples, sr, bpm)
+                return render_from_registry
+
+        # Fallback for patches not in registry
+        if track_type == "bass":
             if patch == "sub_heavy":
                 bass_sh = preset_sub_heavy(sr)
                 def render_sub_heavy(notes, num_samples, bpm):
@@ -1494,27 +1768,15 @@ class ArrangementRenderer:
                 return bass.render_pattern(notes, num_samples, bpm)
             return render_bass
         elif track_type == "melody":
-            if patch == "arp":
-                def render_arp(notes, num_samples, bpm):
-                    return _fast_render_pluck_arp(notes, num_samples, sr, bpm)
-                return render_arp
-            if patch == "mau5_pluck":
-                def render_mau5(notes, num_samples, bpm):
-                    return _fast_render_mau5_pluck(notes, num_samples, sr, bpm)
-                return render_mau5
-            if patch == "stab":
-                def render_stab(notes, num_samples, bpm):
-                    return _fast_render_supersaw_stab(notes, num_samples, sr, bpm)
-                return render_stab
             timbre = patch if patch in ("pluck", "lead", "sine") else "pluck"
             def render_mel(notes, num_samples, bpm):
                 return _fast_render_melody(notes, num_samples, sr, bpm, timbre=timbre)
             return render_mel
         elif track_type == "pad":
-            if patch == "supersaw":
-                def render_ss_pad(notes, num_samples, bpm):
-                    return _fast_render_supersaw_pad(notes, num_samples, sr, bpm)
-                return render_ss_pad
+            if full_mode:
+                def render_p_hq(notes, num_samples, bpm):
+                    return _hq_render_notes(notes, num_samples, sr, bpm, render_dark_pad)
+                return render_p_hq
             def render_p(notes, num_samples, bpm):
                 return _fast_render_pad(notes, num_samples, sr, bpm)
             return render_p
