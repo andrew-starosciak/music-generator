@@ -1,0 +1,64 @@
+{
+  "_doc": "Sound palette — curated patch+note combinations organized by mood/use. Reference these when building recipe arrangements.",
+
+  "spiritual-healing": {
+    "description": "Ambient drone textures for meditative, healing, spiritual music",
+    "sounds": [
+      {
+        "name": "drone-C",
+        "patch": "minimal_pad",
+        "note": "C3",
+        "midi": 48,
+        "duration_bars": 8,
+        "description": "Warm sine drone with long reverb, slow 800ms bloom"
+      },
+      {
+        "name": "drone-E",
+        "patch": "minimal_pad",
+        "note": "E3",
+        "midi": 52,
+        "duration_bars": 8,
+        "description": "Same drone, major third above — layer with drone-C for open harmony"
+      }
+    ],
+    "arrangement_notes": "Use long sustained notes (4-8 bars). Layer drone-C and drone-E for a floating major third. Keep sparse — silence is part of the sound. Pair with deep_sub from 'bass' palette for grounding."
+  },
+
+  "bass": {
+    "description": "Clean deep sub bass for minimal/deep productions",
+    "sounds": [
+      {
+        "name": "sub-C",
+        "patch": "deep_sub",
+        "note": "C1",
+        "midi": 24,
+        "duration_bars": 2,
+        "description": "32.7 Hz pure sub — felt more than heard, clean sine + faint harmonics"
+      },
+      {
+        "name": "sub-E",
+        "patch": "deep_sub",
+        "note": "E1",
+        "midi": 28,
+        "duration_bars": 2,
+        "description": "41.2 Hz sub — slightly more audible, pairs with drone-E above"
+      }
+    ],
+    "arrangement_notes": "Sustained notes, 1-2 bars each. No rhythmic pattern needed — just weight. Keep mono, center-panned. Sidechain lightly if using kicks."
+  },
+
+  "combinations": {
+    "deep-meditation": {
+      "layers": ["bass/sub-C", "spiritual-healing/drone-C"],
+      "bpm": 70,
+      "feel": "Grounded, warm, introspective. Sub provides physical weight, pad floats above.",
+      "mix_notes": "Sub at -3dB, pad at -6dB. No drums. Optional: very sparse pluck melody."
+    },
+    "open-healing": {
+      "layers": ["bass/sub-E", "spiritual-healing/drone-C", "spiritual-healing/drone-E"],
+      "bpm": 65,
+      "feel": "Expansive, bright, uplifting. C+E drones create open harmony over E sub.",
+      "mix_notes": "Sub at -3dB, both pads at -8dB. Let the reverb tails blend."
+    }
+  }
+}

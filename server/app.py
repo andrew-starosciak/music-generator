@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from server.arrangement_renderer import ArrangementRenderer
@@ -23,6 +25,7 @@ logging.basicConfig(level=logging.INFO)
 log = logging.getLogger(__name__)
 
 AUDIO_DIR = Path("output/dashboard_preview")
+PALETTE_FILE = Path("palettes/sounds.json")
 
 
 @asynccontextmanager
@@ -83,6 +86,14 @@ async def get_params():
 @app.get("/api/state")
 async def get_state():
     return app.state.param_state.snapshot()
+
+
+@app.get("/api/palette")
+async def get_palette():
+    if not PALETTE_FILE.exists():
+        return JSONResponse(status_code=404, content={"error": "palette not found"})
+    data = json.loads(PALETTE_FILE.read_text())
+    return data
 
 
 @app.websocket("/ws")

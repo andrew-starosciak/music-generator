@@ -32,7 +32,8 @@ from engine.synthesis.patch_registry import PatchEntry, PatchRegistry
 from engine.synthesis.sample_instrument import SampleInstrument
 from engine.synthesis.sample_player import SamplePlayer
 from engine.synthesis.patches import (
-    render_dark_lead, render_dark_pad, render_growl, render_pluck,
+    render_dark_lead, render_dark_pad, render_deep_sub, render_growl,
+    render_minimal_pad, render_pluck,
     render_proghouse_bass, render_proghouse_pad, render_proghouse_pluck,
     render_reese as render_reese_hq, render_screech, render_talking_bass,
     render_wobble,
@@ -937,6 +938,77 @@ def _fast_render_pluck_arp(notes: list[Note], total_samples: int, sr: int,
     return out.astype(np.float32)
 
 
+def _fast_render_bell(notes: list[Note], total_samples: int,
+                      sr: int, bpm: float) -> np.ndarray:
+    """FM bell / vibraphone: carrier:modulator 1:3.5 with decaying mod index.
+
+    Bright attack via high mod index (3.0) decaying to low (0.3).
+    Long decay tail (800ms) with slight vibrato (5 Hz, 3 cents) for warmth.
+    """
+    out = np.zeros(total_samples, dtype=np.float64)
+    beats_to_sec = 60.0 / bpm
+
+    for note in notes:
+        start = int(note.start * beats_to_sec * sr)
+        dur_samp = int(note.duration * beats_to_sec * sr)
+        # Allow decay tail beyond note duration (800ms)
+        tail_samp = int(0.8 * sr)
+        render_samp = min(dur_samp + tail_samp, total_samples - start)
+        if start >= total_samples or render_samp <= 0:
+            continue
+
+        freq = midi_to_hz(note.pitch)
+        t = np.arange(render_samp, dtype=np.float64) / sr
+
+        # FM synthesis: carrier * sin(2pi * fc * t + I(t) * sin(2pi * fm * t))
+        fc = freq
+        fm = freq * 3.5  # 1:3.5 ratio — bell-like inharmonic partials
+        # Mod index envelope: 3.0 → 0.3 (exponential decay over ~200ms)
+        mod_decay = max(1, int(0.2 * sr))
+        idx_env = np.full(render_samp, 0.3, dtype=np.float64)
+        n_decay = min(mod_decay, render_samp)
+        idx_env[:n_decay] = 0.3 + 2.7 * np.exp(
+            -6.0 * np.arange(n_decay, dtype=np.float64) / mod_decay)
+
+        # Vibrato: 5 Hz, 3 cents depth, delayed onset (100ms)
+        vib_onset = int(0.1 * sr)
+        vib = np.zeros(render_samp, dtype=np.float64)
+        if render_samp > vib_onset:
+            vib_t = np.arange(render_samp - vib_onset, dtype=np.float64) / sr
+            vib_depth = 3.0 / 1200.0  # 3 cents in octave fraction
+            vib[vib_onset:] = vib_depth * np.sin(2.0 * np.pi * 5.0 * vib_t)
+
+        # Carrier with vibrato + FM modulation
+        carrier_phase = 2.0 * np.pi * fc * (1.0 + vib) * t
+        mod_signal = idx_env * np.sin(2.0 * np.pi * fm * t)
+        audio = np.sin(carrier_phase + mod_signal)
+
+        # Amplitude envelope: instant attack, long decay (800ms)
+        att = max(1, int(0.002 * sr))
+        decay_samp_env = max(1, int(0.8 * sr))
+        env = np.zeros(render_samp, dtype=np.float64)
+        env[:att] = np.linspace(0, 1, att)
+        if render_samp > att:
+            env[att:] = np.exp(
+                -3.0 * np.arange(render_samp - att, dtype=np.float64)
+                / decay_samp_env)
+        # Gentle release at very end
+        rel = min(int(0.05 * sr), render_samp)
+        if rel > 0 and render_samp > rel:
+            env[-rel:] *= np.linspace(1, 0, rel)
+
+        audio *= env * (note.velocity / 127.0)
+        end = min(start + render_samp, total_samples)
+        out[start:end] += audio[:end - start]
+
+    # Soft-limit
+    peak = np.max(np.abs(out))
+    if peak > 1.0:
+        out = np.tanh(out / peak * 1.5) / np.tanh(1.5)
+
+    return out.astype(np.float32)
+
+
 # ---------------------------------------------------------------------------
 # High-quality per-note renderer using patches.py (full render path)
 # ---------------------------------------------------------------------------
@@ -1021,6 +1093,12 @@ def _register_patches() -> None:
             notes, total_samples, sr, bpm, render_proghouse_bass),
         tags=frozenset({"sub", "progressive"}),
     ))
+    _REGISTRY.register(PatchEntry(
+        name="deep_sub", track_type="bass",
+        hq_fn=lambda notes, total_samples, sr, bpm: _hq_render_notes(
+            notes, total_samples, sr, bpm, render_deep_sub),
+        tags=frozenset({"sub", "clean"}),
+    ))
 
     # -- Melody patches --
     _REGISTRY.register(PatchEntry(
@@ -1067,6 +1145,11 @@ def _register_patches() -> None:
             notes, total_samples, sr, bpm, timbre="lead"),
         tags=frozenset({"lead"}),
     ))
+    _REGISTRY.register(PatchEntry(
+        name="bell", track_type="melody",
+        fast_fn=_fast_render_bell,
+        tags=frozenset({"bell", "fm", "ambient"}),
+    ))
 
     # -- Pad patches --
     _REGISTRY.register(PatchEntry(
@@ -1085,6 +1168,13 @@ def _register_patches() -> None:
             notes, total_samples, sr, bpm, render_dark_pad),
         stereo=True,
         tags=frozenset({"warm", "dark"}),
+    ))
+    _REGISTRY.register(PatchEntry(
+        name="minimal_pad", track_type="pad",
+        hq_fn=lambda notes, total_samples, sr, bpm: _hq_render_notes(
+            notes, total_samples, sr, bpm, render_minimal_pad),
+        stereo=True,
+        tags=frozenset({"minimal", "ambient"}),
     ))
 
     # -- FX patches --
@@ -1193,6 +1283,27 @@ class ArrangementRenderer:
         stereo = widener.process(stereo.astype(np.float32))
         return stereo
 
+    def _fx_ambient_melody(self, audio: np.ndarray, sr: int, bpm: float) -> np.ndarray:
+        """Ambient melody: longer reverb + wider stereo delay for ethereal depth."""
+        reverb = PlateReverb(sr, decay=2.0, damping=0.35, pre_delay_ms=25.0,
+                             mix=0.35, room_size=0.9)
+        wet = reverb.process_stereo(audio)
+
+        delay = StereoDelay.from_bpm(sr, bpm, division_l="3/8", division_r="1/2",
+                                     feedback=0.35, filter_cutoff=3000.0, mix=0.25,
+                                     ping_pong=True)
+        mono = audio if audio.ndim == 1 else np.mean(audio, axis=0)
+        delayed = delay.process(mono.astype(np.float32))
+
+        n = min(wet.shape[1], delayed.shape[1])
+        out = np.zeros((2, max(wet.shape[1], delayed.shape[1])), dtype=np.float64)
+        out[:, :wet.shape[1]] += wet.astype(np.float64)
+        out[:, :delayed.shape[1]] += delayed.astype(np.float64) * 0.6
+
+        # Extra width for ambient feel
+        widener = StereoWidener(sr, width=1.3, haas_delay_ms=0.4)
+        return widener.process(out.astype(np.float32))
+
     def _fx_pluck_arp(self, audio: np.ndarray, sr: int, bpm: float) -> np.ndarray:
         """Pluck arp: bright reverb + ping-pong delay — signature Deadmau5 sound."""
         reverb = PlateReverb(sr, decay=1.5, damping=0.35, pre_delay_ms=10.0,
@@ -1237,6 +1348,8 @@ class ArrangementRenderer:
                 processed = self._fx_pluck_arp(audio, sr, bpm)
             elif patch == "mau5_pluck":
                 processed = self._fx_pluck_arp(audio, sr, bpm)
+            elif patch == "bell":
+                processed = self._fx_ambient_melody(audio, sr, bpm)
             elif patch == "stab":
                 # Stabs: short reverb + subtle delay for space
                 processed = self._fx_melody(audio, sr, bpm)

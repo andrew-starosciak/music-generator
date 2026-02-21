@@ -46,6 +46,7 @@ export interface RecipeGlobals {
   seed: number;
   root_note: number;
   scale_type: string;
+  drum_kit?: string;
 }
 
 export interface Recipe {

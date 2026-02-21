@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useRecipeStore } from "../../stores/recipeStore";
 import GlobalConfig from "./GlobalConfig";
 import Timeline from "./Timeline";
@@ -5,6 +6,7 @@ import PatternInspector from "./PatternInspector";
 import TrackConfig from "./TrackConfig";
 import SectionEditor from "./SectionEditor";
 import RecipeManager from "./RecipeManager";
+import PaletteBrowser from "./PaletteBrowser";
 import type { CSSProperties } from "react";
 
 const panelStyle: CSSProperties = {
@@ -33,10 +35,22 @@ const renderBtnStyle = (rendering: boolean): CSSProperties => ({
   opacity: rendering ? 0.6 : 1,
 });
 
+const paletteBtnStyle = (active: boolean): CSSProperties => ({
+  background: active ? "var(--accent-teal)" : "transparent",
+  border: "1px solid var(--accent-teal)",
+  borderRadius: 4,
+  color: active ? "#000" : "var(--accent-teal)",
+  padding: "5px 14px",
+  fontSize: "0.7rem",
+  fontWeight: 600,
+  cursor: "pointer",
+});
+
 export default function ArrangementPanel() {
   const renderFull = useRecipeStore((s) => s.renderFull);
   const rendering = useRecipeStore((s) => s.rendering);
   const renderScope = useRecipeStore((s) => s.renderScope);
+  const [paletteOpen, setPaletteOpen] = useState(false);
 
   return (
     <div style={panelStyle}>
@@ -51,12 +65,19 @@ export default function ArrangementPanel() {
         >
           {rendering && renderScope === "full" ? "Rendering..." : "Render All"}
         </button>
+        <button
+          style={paletteBtnStyle(paletteOpen)}
+          onClick={() => setPaletteOpen(!paletteOpen)}
+        >
+          Palette
+        </button>
         {rendering && (
           <span style={{ fontSize: "0.65rem", color: "var(--text-secondary)" }}>
             {renderScope === "section" ? "Rendering section..." : "Rendering full arrangement..."}
           </span>
         )}
       </div>
+      {paletteOpen && <PaletteBrowser />}
       <div style={{ flex: 1, overflow: "auto" }}>
         <Timeline />
       </div>

@@ -11,16 +11,19 @@ const GENERATORS_BY_TYPE: Record<string, string[]> = {
   drums: [
     "trap_kick", "trap_snare", "trap_percs", "hihat_trap", "hihat_dark_trap",
     "four_on_floor", "hihat_8th", "hihat_16th", "hihat_building",
-    "clap_2_4", "ride_8th", "silence",
+    "clap_2_4", "ride_8th",
+    "dnb_kick", "dnb_snare", "dnb_hihat",
+    "jungle_kick", "jungle_snare", "jungle_hat", "silence",
   ],
   bass: [
     "trap_808_pattern", "sub_bass_sustained", "sub_bass_progression", "sub_bass_drop",
-    "octave_bass", "silence",
+    "octave_bass", "jungle_bass", "silence",
   ],
   melody: [
     "dark_trap_melody", "saint_jhn_melody", "dark_arp", "minimal_melody",
     "pluck_arp", "chord_stab", "evolving_melody",
-    "prog_lead", "sustained_lead", "call_response", "strobe_lead", "silence",
+    "prog_lead", "sustained_lead", "call_response", "strobe_lead",
+    "ambient_arp", "silence",
   ],
   pad: ["dark_chords", "pad_progression", "silence"],
   fx: ["noise_riser", "silence"],
@@ -114,6 +117,43 @@ const GENERATOR_PARAMS: Record<string, ParamDef[]> = {
   evolving_melody: [
     { key: "root", label: "Root", type: "int", min: 48, max: 84, step: 1, default: 65 },
     { key: "seed", label: "Seed", type: "int", min: 0, max: 9999, step: 1, default: 42 },
+  ],
+  // DnB generators
+  dnb_kick: [
+    { key: "style", label: "Style", type: "choice", choices: ["two_step", "neurofunk", "minimal"], default: "two_step" },
+  ],
+  dnb_snare: [
+    { key: "seed", label: "Seed", type: "int", min: 0, max: 9999, step: 1, default: 42 },
+    { key: "fill_bars", label: "Fill every", type: "int", min: 2, max: 16, step: 1, default: 4 },
+  ],
+  dnb_hihat: [
+    { key: "seed", label: "Seed", type: "int", min: 0, max: 9999, step: 1, default: 42 },
+    { key: "style", label: "Style", type: "choice", choices: ["straight", "broken"], default: "straight" },
+  ],
+  // Ambient jungle generators
+  jungle_kick: [
+    { key: "seed", label: "Seed", type: "int", min: 0, max: 9999, step: 1, default: 42 },
+    { key: "density", label: "Density", type: "choice", choices: ["sparse", "normal"], default: "sparse" },
+  ],
+  jungle_snare: [
+    { key: "seed", label: "Seed", type: "int", min: 0, max: 9999, step: 1, default: 42 },
+    { key: "density", label: "Density", type: "choice", choices: ["rolling", "sparse"], default: "rolling" },
+  ],
+  jungle_hat: [
+    { key: "seed", label: "Seed", type: "int", min: 0, max: 9999, step: 1, default: 42 },
+    { key: "style", label: "Style", type: "choice", choices: ["rolling", "sparse"], default: "rolling" },
+  ],
+  jungle_bass: [
+    { key: "root", label: "Root", type: "int", min: 24, max: 48, step: 1, default: 31 },
+    { key: "seed", label: "Seed", type: "int", min: 0, max: 9999, step: 1, default: 42 },
+    { key: "style", label: "Style", type: "choice", choices: ["driving", "sustained"], default: "driving" },
+    { key: "progression", label: "Chords", type: "choice", choices: ["i-bVI-bIII-bVII", "i-bVII-bVI-bVII", "i-iv-bVI-bVII", "i-bIII-bVII-iv"], default: "i-bVI-bIII-bVII" },
+  ],
+  ambient_arp: [
+    { key: "root", label: "Root", type: "int", min: 48, max: 84, step: 1, default: 67 },
+    { key: "seed", label: "Seed", type: "int", min: 0, max: 9999, step: 1, default: 42 },
+    { key: "style", label: "Style", type: "choice", choices: ["riff", "wide", "flowing", "sparse"], default: "riff" },
+    { key: "progression", label: "Chords", type: "choice", choices: ["i-bVI-bIII-bVII", "i-bVII-bVI-bVII", "i-iv-bVI-bVII", "i-bIII-bVII-iv"], default: "i-bVI-bIII-bVII" },
   ],
   // Chord-aware generators
   prog_lead: [
@@ -307,7 +347,15 @@ export default function PatternInspector() {
           <Select
             label="Patch"
             value={String(pattern.params.patch_override ?? "(default)")}
-            choices={["(default)", "reese", "sub_heavy", "808"]}
+            choices={["(default)", "reese", "sub_heavy", "808", "deep_sub"]}
+            onChange={(v) => handleParamChange("patch_override", v === "(default)" ? undefined : v)}
+          />
+        )}
+        {pattern && track.type === "pad" && currentGen !== "silence" && (
+          <Select
+            label="Patch"
+            value={String(pattern.params.patch_override ?? "(default)")}
+            choices={["(default)", "minimal_pad", "supersaw"]}
             onChange={(v) => handleParamChange("patch_override", v === "(default)" ? undefined : v)}
           />
         )}

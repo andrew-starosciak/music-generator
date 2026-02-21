@@ -1437,3 +1437,143 @@ def render_proghouse_bass(
     if peak > 0.0:
         out /= peak
     return out
+
+
+# ---------------------------------------------------------------------------
+# 10. Deep sub — clean minimalist bass
+# ---------------------------------------------------------------------------
+
+
+def render_deep_sub(
+    freq: float,
+    num_samples: int,
+    sample_rate: int = 44100,
+    harmonics: float = 0.15,
+    saturation: float = 1.3,
+) -> AudioArray:
+    """Clean deep sub bass — pure sine with gentle harmonic warmth.
+
+    Minimalist bass designed for sparse, deep productions.  A pure sine
+    provides the sub weight, with a touch of even-harmonic saturation for
+    warmth and speaker audibility.  No modulation, no movement — just
+    clean, solid low end.
+
+    Parameters
+    ----------
+    freq:
+        Fundamental frequency in Hz (typically 25--60 Hz).
+    num_samples:
+        Number of output samples.
+    sample_rate:
+        Sample rate in Hz.
+    harmonics:
+        Blend of a triangle wave for subtle odd harmonics (0.0--1.0).
+    saturation:
+        Tape-style saturation drive (1.0 = clean, 1.5 = warm).
+    """
+    t = np.arange(num_samples, dtype=np.float64) / sample_rate
+
+    # Pure sine sub
+    sub = np.sin(2.0 * np.pi * freq * t)
+
+    # Triangle for faint odd harmonics (audible on small speakers)
+    phase = (freq * t) % 1.0
+    tri = 2.0 * np.abs(2.0 * phase - 1.0) - 1.0
+
+    mixed = sub * (1.0 - harmonics) + tri * harmonics
+
+    # Gentle tape saturation — adds even harmonics without changing character
+    driven = mixed * saturation
+    saturated = np.tanh(driven) / np.tanh(saturation)
+
+    # Lowpass at 250 Hz — keep only the fundamental region
+    lp_cutoff = max(250.0, freq * 4.0)
+    filtered = _one_pole_lowpass(saturated.astype(np.float32), lp_cutoff, sample_rate)
+
+    # Smooth attack/release to avoid clicks
+    att = min(int(0.008 * sample_rate), num_samples)
+    rel = min(int(0.015 * sample_rate), num_samples)
+    env = np.ones(num_samples, dtype=np.float64)
+    if att > 0:
+        env[:att] = np.linspace(0, 1, att)
+    if rel > 0 and num_samples > rel:
+        env[-rel:] = np.linspace(1, 0, rel)
+
+    out = (filtered.astype(np.float64) * env).astype(np.float32)
+    peak = np.max(np.abs(out))
+    if peak > 0.0:
+        out /= peak
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 11. Minimal pad — sparse, airy, barely-there atmosphere
+# ---------------------------------------------------------------------------
+
+
+def render_minimal_pad(
+    freq: float,
+    num_samples: int,
+    sample_rate: int = 44100,
+    cutoff_hz: float = 1800.0,
+    reverb_mix: float = 0.45,
+) -> AudioArray:
+    """Sparse minimal pad — slow-breathing filtered tone with long reverb.
+
+    Designed to sit behind a clean sub bass without competing.  A single
+    sine + faint detuned copy, heavy lowpass, very slow attack, and
+    drenched in reverb for distance.  No wavetable morphing, no chorus
+    thickness — just a ghost of harmony.
+
+    Parameters
+    ----------
+    freq:
+        Fundamental frequency in Hz.
+    num_samples:
+        Number of output samples.
+    sample_rate:
+        Sample rate in Hz.
+    cutoff_hz:
+        Lowpass cutoff — lower = darker, more distant.
+    reverb_mix:
+        Wet/dry reverb blend (0.0--1.0).
+    """
+    t = np.arange(num_samples, dtype=np.float64) / sample_rate
+
+    # Primary sine
+    osc1 = np.sin(2.0 * np.pi * freq * t)
+
+    # Faint detuned copy — 4 cents up, just enough to soften the purity
+    detune = 2.0 ** (4.0 / 1200.0)
+    osc2 = np.sin(2.0 * np.pi * freq * detune * t)
+
+    # Octave up, very quiet — adds air without brightness
+    osc3 = np.sin(2.0 * np.pi * freq * 2.0 * t)
+
+    mixed = osc1 * 0.55 + osc2 * 0.35 + osc3 * 0.10
+
+    # Heavy lowpass — push it into the background
+    filtered = _one_pole_lowpass(mixed.astype(np.float32), cutoff_hz, sample_rate)
+
+    # Very slow attack (800ms), gentle release (500ms)
+    att = min(int(0.8 * sample_rate), num_samples)
+    rel = min(int(0.5 * sample_rate), num_samples)
+    env = np.ones(num_samples, dtype=np.float64)
+    if att > 0:
+        env[:att] = np.linspace(0, 1, att) ** 1.5  # concave curve — slow bloom
+    if rel > 0 and num_samples > rel:
+        env[-rel:] = np.linspace(1, 0, rel) ** 0.7
+
+    enveloped = filtered.astype(np.float64) * env
+
+    # Long reverb for distance — stereo output
+    reverb = PlateReverb(sample_rate, decay=3.5, damping=0.7, mix=reverb_mix,
+                         pre_delay_ms=30.0, room_size=1.0)
+    mono_f32 = enveloped.astype(np.float32)
+    stereo = reverb.process_stereo(np.stack([mono_f32, mono_f32]))
+
+    peak = np.max(np.abs(stereo))
+    if peak > 0.0:
+        stereo = stereo / peak
+
+    return stereo.astype(np.float32)

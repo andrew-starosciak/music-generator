@@ -90,10 +90,13 @@ def _parse_scale(scale_str: str) -> tuple[int, str]:
 # ---------------------------------------------------------------------------
 
 def _save_wav(audio: np.ndarray, path: Path, sample_rate: int = SR) -> None:
-    """Write a mono float32 array to a 16-bit WAV file."""
+    """Write a mono or stereo float32 array to a 16-bit WAV file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     # Clip to prevent distortion
     audio = np.clip(audio, -1.0, 1.0).astype(np.float32)
+    # soundfile expects (N,) for mono or (N, channels) for stereo
+    if audio.ndim == 2 and audio.shape[0] in (1, 2):
+        audio = audio.T
     sf.write(str(path), audio, sample_rate, subtype="PCM_16")
 
 
@@ -776,6 +779,7 @@ def cmd_patch(args: argparse.Namespace) -> None:
         render_reese, render_growl, render_screech, render_wobble,
         render_talking_bass, render_dark_lead, render_dark_pad, render_pluck,
         render_proghouse_pad, render_proghouse_pluck, render_proghouse_bass,
+        render_deep_sub, render_minimal_pad,
     )
     from engine.synthesis.oscillators import midi_to_hz
 
@@ -791,6 +795,8 @@ def cmd_patch(args: argparse.Namespace) -> None:
         "proghouse_pad": render_proghouse_pad,
         "proghouse_pluck": render_proghouse_pluck,
         "proghouse_bass": render_proghouse_bass,
+        "deep_sub": render_deep_sub,
+        "minimal_pad": render_minimal_pad,
     }
 
     name = args.name
@@ -868,6 +874,122 @@ def cmd_drumkit(args: argparse.Namespace) -> None:
     print(f"Drum kit '{kit_name}' ({bars} bars, {len(all_notes)} hits, {args.bpm} BPM):")
     print(f"  Samples loaded: {len(kit.samples)}")
     _print_stats(audio, path, elapsed=elapsed)
+
+
+def cmd_palette(args: argparse.Namespace) -> None:
+    """List palette contents or render a combination."""
+    import json
+    from engine.synthesis.patches import render_deep_sub, render_minimal_pad
+    from engine.synthesis.oscillators import midi_to_hz
+
+    palette_path = Path("palettes/sounds.json")
+    if not palette_path.exists():
+        print(f"Palette not found: {palette_path}")
+        sys.exit(1)
+
+    palette = json.loads(palette_path.read_text())
+
+    patch_fns = {
+        "deep_sub": render_deep_sub,
+        "minimal_pad": render_minimal_pad,
+    }
+
+    if args.action == "list":
+        for cat, data in palette.items():
+            if cat.startswith("_"):
+                continue
+            if cat == "combinations":
+                print(f"\n  Combinations:")
+                for name, combo in data.items():
+                    layers = ", ".join(combo["layers"])
+                    print(f"    {name}: [{layers}]  {combo.get('bpm', '?')} BPM")
+                    print(f"      {combo.get('feel', '')}")
+                continue
+            if not isinstance(data, dict) or "sounds" not in data:
+                continue
+            print(f"\n  {cat}: {data.get('description', '')}")
+            for s in data["sounds"]:
+                print(f"    {s['name']:12s}  patch={s['patch']:15s}  note={s['note']}")
+            if data.get("arrangement_notes"):
+                print(f"    -> {data['arrangement_notes']}")
+        return
+
+    # -- render --
+    dur_samp = int(args.duration * SR)
+
+    if args.combo:
+        combos = palette.get("combinations", {})
+        combo = combos.get(args.combo)
+        if combo is None:
+            print(f"Unknown combo: {args.combo}. Available: {', '.join(combos)}")
+            sys.exit(1)
+
+        t0 = time.monotonic()
+        stereo = np.zeros((2, dur_samp), dtype=np.float64)
+
+        for layer_ref in combo["layers"]:
+            cat_name, sound_name = layer_ref.split("/")
+            cat = palette.get(cat_name, {})
+            sound = next((s for s in cat.get("sounds", []) if s["name"] == sound_name), None)
+            if sound is None:
+                print(f"  Warning: sound {layer_ref} not found, skipping")
+                continue
+
+            fn = patch_fns.get(sound["patch"])
+            if fn is None:
+                print(f"  Warning: patch {sound['patch']} not wired, skipping")
+                continue
+
+            freq = midi_to_hz(sound["midi"])
+            audio = fn(freq, dur_samp, SR)
+
+            if hasattr(audio, 'ndim') and audio.ndim == 2:
+                n = min(audio.shape[1], dur_samp)
+                stereo[:, :n] += audio[:, :n].astype(np.float64) * 0.5
+            else:
+                n = min(len(audio), dur_samp)
+                stereo[0, :n] += audio[:n].astype(np.float64) * 0.5
+                stereo[1, :n] += audio[:n].astype(np.float64) * 0.5
+            print(f"  + {layer_ref} ({sound['note']}, {freq:.1f} Hz)")
+
+        peak = np.max(np.abs(stereo))
+        if peak > 0:
+            stereo *= 0.9 / peak
+        elapsed = time.monotonic() - t0
+
+        path = OUTPUT_DIR / f"palette_{args.combo}.wav"
+        _save_wav(stereo.astype(np.float32), path)
+        print(f"\nCombo '{args.combo}':")
+        if combo.get("feel"):
+            print(f"  Feel: {combo['feel']}")
+        _print_stats(stereo.astype(np.float32), path, elapsed=elapsed)
+
+    elif args.category:
+        cat = palette.get(args.category)
+        if cat is None or "sounds" not in cat:
+            cats = [k for k in palette if not k.startswith("_") and k != "combinations"]
+            print(f"Unknown category: {args.category}. Available: {', '.join(cats)}")
+            sys.exit(1)
+
+        t0 = time.monotonic()
+        for sound in cat["sounds"]:
+            fn = patch_fns.get(sound["patch"])
+            if fn is None:
+                print(f"  Warning: patch {sound['patch']} not wired, skipping")
+                continue
+            freq = midi_to_hz(sound["midi"])
+            audio = fn(freq, dur_samp, SR)
+            if hasattr(audio, 'ndim') and audio.ndim == 2:
+                audio_save = audio
+            else:
+                audio_save = audio
+            audio_save = _normalize_peak(audio_save)
+            path = OUTPUT_DIR / f"palette_{args.category}_{sound['name']}.wav"
+            _save_wav(audio_save, path)
+            print(f"  {sound['name']}: {path.name}")
+        print(f"  Render time: {time.monotonic() - t0:.3f}s")
+    else:
+        print("Specify --combo or --category to render. Use 'list' to see options.")
 
 
 # ---------------------------------------------------------------------------
@@ -1009,6 +1131,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--bars", type=int, default=4, help="Number of bars")
     p.add_argument("--bpm", type=float, default=BPM, help="Tempo BPM")
     p.set_defaults(func=cmd_drumkit)
+
+    # -- palette --
+    p = sub.add_parser("palette", help="List or render sounds from the palette")
+    p.add_argument("action", choices=["list", "render"],
+                   help="'list' shows all sounds, 'render' renders a combo")
+    p.add_argument("--combo", type=str, default=None,
+                   help="Combination name to render (e.g. 'deep-meditation')")
+    p.add_argument("--category", type=str, default=None,
+                   help="Render all sounds in a category (e.g. 'spiritual-healing')")
+    p.add_argument("--duration", type=float, default=8.0,
+                   help="Duration in seconds")
+    p.set_defaults(func=cmd_palette)
 
     return parser
 
